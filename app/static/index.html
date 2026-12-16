@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IPTV Aggregator</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>IPTV Aggregator</h1>
+  <nav id="tabs">
+    <a data-tab="dashboard" class="active">Dashboard</a>
+    <a data-tab="sources">Sources</a>
+    <a data-tab="groups">Categories</a>
+    <a data-tab="channels">Channels</a>
+    <a data-tab="epg">Guide (EPG)</a>
+    <a data-tab="settings">Settings</a>
+  </nav>
+  <div id="jobstatus"></div>
+</header>
+
+<main>
+<!-- Dashboard -->
+<section id="tab-dashboard" class="tab active">
+  <div class="cards" id="stats"></div>
+  <div class="panel">
+    <h2>Add to IPTV Deck</h2>
+    <p>In IPTV Deck: Settings → Playlists → Add playlist → <b>M3U playlist URL</b>, and paste the playlist link.
+       The guide link is in the playlist header, so IPTV Deck picks it up as "Playlist guide" by itself.
+       On TVs, add the guide afterwards from the XMLTV guide page if it doesn't appear.</p>
+    <div class="copyrow"><label>Playlist</label><input readonly id="url-playlist"><button data-copy="url-playlist">Copy</button></div>
+    <div class="copyrow"><label>Guide</label><input readonly id="url-epg"><button data-copy="url-epg">Copy</button></div>
+  </div>
+  <div class="panel">
+    <h2>Actions</h2>
+    <button id="btn-refresh-all">Refresh all sources and guides</button>
+    <button id="btn-test-enabled">Test streams of enabled channels</button>
+    <button id="btn-test-untested">Test untested streams</button>
+    <button id="btn-rebuild">Rebuild channels and guide</button>
+  </div>
+  <div class="panel"><h2>Activity</h2><pre id="joblog"></pre></div>
+</section>
+
+<!-- Sources -->
+<section id="tab-sources" class="tab">
+  <div class="panel">
+    <h2>Playlist sources</h2>
+    <table class="grid" id="sources-table"></table>
+  </div>
+  <div class="panel">
+    <h2 id="source-form-title">Add source</h2>
+    <form id="source-form" class="form">
+      <input type="hidden" name="id">
+      <label>Name <input name="name" required></label>
+      <label>Type
+        <select name="type">
+          <option value="xtream">Xtream Codes</option>
+          <option value="m3u">M3U URL</option>
+        </select>
+      </label>
+      <label class="span2">Server / URL <input name="url" required placeholder="http://provider.tv:8080 or https://.../playlist.m3u"></label>
+      <label class="xt">Username <input name="username" autocomplete="off"></label>
+      <label class="xt">Password <input name="password" type="password" autocomplete="new-password"></label>
+      <label class="xt">Live format
+        <select name="xtream_output"><option value="ts">MPEG-TS</option><option value="m3u8">HLS</option></select>
+      </label>
+      <label>User-Agent <input name="user_agent" placeholder="default: VLC"></label>
+      <label>Max connections <input name="max_connections" type="number" min="1" value="1"></label>
+      <label>Priority <input name="priority" type="number" value="0" title="Higher wins ties when picking the stream to play"></label>
+      <label>Refresh every (hours) <input name="refresh_hours" type="number" step="0.5" value="12"></label>
+      <label class="check"><input type="checkbox" name="new_groups_enabled" checked> New categories start enabled</label>
+      <label class="check"><input type="checkbox" name="enabled" checked> Enabled</label>
+      <div class="span2">
+        <button type="submit">Save</button>
+        <button type="button" id="source-form-reset">Clear</button>
+      </div>
+    </form>
+    <h3>Or upload an M3U file</h3>
+    <form id="upload-form" class="form">
+      <label>Name <input name="name" required></label>
+      <label>File <input name="file" type="file" accept=".m3u,.m3u8" required></label>
+      <div class="span2"><button type="submit">Upload</button></div>
+    </form>
+  </div>
+</section>
+
+<!-- Categories -->
+<section id="tab-groups" class="tab">
+  <div class="panel">
+    <h2>Categories</h2>
+    <p class="hint">Unchecked categories are dropped before channels are merged. Changes apply in a few seconds.</p>
+    <div class="toolbar">
+      <select id="groups-source"><option value="">All sources</option></select>
+      <input id="groups-search" placeholder="Search categories">
+      <button id="groups-all-on">Enable shown</button>
+      <button id="groups-all-off">Disable shown</button>
+    </div>
+    <table class="grid" id="groups-table"></table>
+  </div>
+  <div class="panel">
+    <h2>Name filters</h2>
+    <p class="hint">Streams whose name matches any of these regular expressions are dropped, e.g. <code>\b(24/7|PPV)\b</code> or <code>^(AR|FR):</code>.</p>
+    <div class="toolbar"><input id="filter-pattern" placeholder="regex"><button id="filter-add">Add</button></div>
+    <ul id="filters"></ul>
+  </div>
+</section>
+
+<!-- Channels -->
+<section id="tab-channels" class="tab">
+  <div class="panel">
+    <div class="toolbar">
+      <input id="ch-search" placeholder="Search channels">
+      <select id="ch-group"><option value="">All groups</option></select>
+      <select id="ch-enabled"><option value="">Enabled + disabled</option><option value="1">Enabled</option><option value="0">Disabled</option></select>
+      <select id="ch-health"><option value="">Any health</option><option value="ok">Working</option><option value="dead">All streams dead</option><option value="untested">Untested</option></select>
+      <select id="ch-epg"><option value="">Any guide</option><option value="matched">Has guide</option><option value="missing">No guide</option></select>
+    </div>
+    <div class="toolbar">
+      <span id="ch-count"></span>
+      <button id="ch-enable">Enable selected</button>
+      <button id="ch-disable">Disable selected</button>
+      <button id="ch-merge">Merge selected</button>
+      <button id="ch-setgroup">Set group…</button>
+      <span class="spacer"></span>
+      <button id="ch-prev">‹</button><span id="ch-page"></span><button id="ch-next">›</button>
+    </div>
+    <table class="grid" id="channels-table"></table>
+  </div>
+</section>
+
+<!-- EPG -->
+<section id="tab-epg" class="tab">
+  <div class="panel">
+    <h2>Guide sources</h2>
+    <p class="hint">Provider guides are added automatically. Add more XMLTV links (.xml or .xml.gz) to fill gaps. Higher priority wins when several guides have the same channel.</p>
+    <table class="grid" id="epg-table"></table>
+  </div>
+  <div class="panel">
+    <h2>Add guide source</h2>
+    <form id="epg-form" class="form">
+      <label>Name <input name="name" required></label>
+      <label class="span2">XMLTV URL <input name="url" required placeholder="https://.../guide.xml.gz"></label>
+      <label>Priority <input name="priority" type="number" value="0"></label>
+      <label>Refresh every (hours) <input name="refresh_hours" type="number" value="12"></label>
+      <div class="span2"><button type="submit">Add</button></div>
+    </form>
+  </div>
+</section>
+
+<!-- Settings -->
+<section id="tab-settings" class="tab">
+  <div class="panel">
+    <h2>Settings</h2>
+    <form id="settings-form" class="form">
+      <label class="span2">Public base URL <input name="base_url" placeholder="http://192.168.1.50:8080 (blank = use the address you browse with)"></label>
+      <label>Playlist stream links
+        <select name="output_mode">
+          <option value="redirect">Redirect to best stream (default)</option>
+          <option value="proxy">Proxy with failover</option>
+          <option value="direct">Direct provider links</option>
+        </select>
+      </label>
+      <label>Access token <input name="output_token" placeholder="blank = open on your LAN"></label>
+      <label class="check"><input type="checkbox" name="merge_by_tvg_id"> Merge streams that share a tvg-id</label>
+      <label class="check"><input type="checkbox" name="strip_country_prefix"> Ignore country prefixes like "US:" when matching</label>
+      <label class="check"><input type="checkbox" name="hide_dead_channels"> Leave out channels whose streams all failed</label>
+      <label class="check"><input type="checkbox" name="new_channels_enabled"> New channels start enabled</label>
+      <label>Test streams every (hours, 0 = off) <input name="test_interval_hours" type="number" step="1"></label>
+      <label>Parallel tests <input name="test_workers" type="number" min="1"></label>
+      <label>Test timeout (s) <input name="test_timeout_seconds" type="number" min="5"></label>
+      <label>First channel number <input name="number_start" type="number" min="1"></label>
+      <label>Guide days kept (past) <input name="epg_days_past" type="number" step="0.5"></label>
+      <label>Guide days ahead <input name="epg_days_future" type="number" step="1"></label>
+      <div class="span2">
+        <button type="submit">Save</button>
+        <button type="button" id="gen-token">Generate token</button>
+      </div>
+    </form>
+    <div class="hint">
+      <p><b>Redirect</b>: the player asks this server for a channel and is sent to its best working stream at that moment. Low overhead; picks up re-ranking after tests.</p>
+      <p><b>Proxy</b>: video flows through this server, which switches to the next source if one drops. Uses your server's bandwidth.</p>
+      <p><b>Direct</b>: the playlist holds the provider links themselves; the player works even if this server is down, but no failover.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<!-- channel detail -->
+<dialog id="ch-dialog">
+  <form method="dialog" class="dlg-close"><button>✕</button></form>
+  <div id="ch-detail"></div>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

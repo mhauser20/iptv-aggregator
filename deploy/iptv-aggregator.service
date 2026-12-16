@@ -1,0 +1,17 @@
+[Unit]
+Description=IPTV Aggregator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=iptvagg
+Group=iptvagg
+WorkingDirectory=/opt/iptv-aggregator
+EnvironmentFile=-/etc/iptv-aggregator.env
+Environment=DATA_DIR=/var/lib/iptv-aggregator
+ExecStart=/opt/iptv-aggregator/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --workers 1 --proxy-headers
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

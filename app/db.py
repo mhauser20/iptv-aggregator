@@ -1,0 +1,226 @@
+"""SQLite storage. One connection per thread, WAL mode so the web UI can read
+while background jobs write."""
+import json
+import sqlite3
+import threading
+from typing import Any
+
+from . import config
+
+_local = threading.local()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sources (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('m3u', 'xtream')),
+    url TEXT NOT NULL,
+    username TEXT DEFAULT '',
+    password TEXT DEFAULT '',
+    user_agent TEXT DEFAULT '',
+    xtream_output TEXT DEFAULT 'ts',
+    max_connections INTEGER DEFAULT 1,
+    priority INTEGER DEFAULT 0,
+    enabled INTEGER DEFAULT 1,
+    refresh_hours REAL DEFAULT 12,
+    new_groups_enabled INTEGER DEFAULT 1,
+    last_refresh TEXT,
+    last_error TEXT,
+    stream_count INTEGER DEFAULT 0,
+    epg_url TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS groups (
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    enabled INTEGER DEFAULT 1,
+    stream_count INTEGER DEFAULT 0,
+    UNIQUE (source_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS channels (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    auto_name TEXT DEFAULT '',
+    name_override INTEGER DEFAULT 0,
+    group_title TEXT DEFAULT '',
+    group_override INTEGER DEFAULT 0,
+    logo TEXT DEFAULT '',
+    logo_override INTEGER DEFAULT 0,
+    number INTEGER,
+    enabled INTEGER DEFAULT 1,
+    epg_source_id INTEGER,
+    epg_channel_id TEXT,
+    epg_manual INTEGER DEFAULT 0,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- normalized name / tvg-id keys that resolve to a merged channel
+CREATE TABLE IF NOT EXISTS channel_keys (
+    key TEXT PRIMARY KEY,
+    channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS streams (
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    ext_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    tvg_id TEXT DEFAULT '',
+    logo TEXT DEFAULT '',
+    group_title TEXT DEFAULT '',
+    url TEXT NOT NULL,
+    headers TEXT DEFAULT '{}',
+    catchup TEXT DEFAULT '',
+    channel_id INTEGER REFERENCES channels(id) ON DELETE SET NULL,
+    pinned_channel_id INTEGER REFERENCES channels(id) ON DELETE SET NULL,
+    preference INTEGER DEFAULT 0,
+    active INTEGER DEFAULT 1,
+    seen_at TEXT,
+    status TEXT DEFAULT 'unknown',
+    width INTEGER,
+    height INTEGER,
+    fps REAL,
+    vcodec TEXT,
+    acodec TEXT,
+    bitrate INTEGER,
+    checked_at TEXT,
+    check_error TEXT,
+    fail_count INTEGER DEFAULT 0,
+    UNIQUE (source_id, ext_id)
+);
+CREATE INDEX IF NOT EXISTS idx_streams_channel ON streams(channel_id);
+
+CREATE TABLE IF NOT EXISTS epg_sources (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    priority INTEGER DEFAULT 0,
+    enabled INTEGER DEFAULT 1,
+    refresh_hours REAL DEFAULT 12,
+    origin_source_id INTEGER REFERENCES sources(id) ON DELETE CASCADE,
+    last_refresh TEXT,
+    last_error TEXT,
+    channel_count INTEGER DEFAULT 0,
+    programme_count INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS epg_channels (
+    epg_source_id INTEGER NOT NULL REFERENCES epg_sources(id) ON DELETE CASCADE,
+    xml_id TEXT NOT NULL,
+    display_names TEXT DEFAULT '[]',
+    icon TEXT DEFAULT '',
+    PRIMARY KEY (epg_source_id, xml_id)
+);
+
+CREATE TABLE IF NOT EXISTS name_filters (
+    id INTEGER PRIMARY KEY,
+    pattern TEXT NOT NULL,
+    enabled INTEGER DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    # how the playlist points at streams: redirect | proxy | direct
+    "output_mode": "redirect",
+    # public base URL used inside the playlist, e.g. http://192.168.1.50:8080
+    "base_url": "",
+    "output_token": "",
+    "merge_by_tvg_id": True,
+    "strip_country_prefix": True,
+    "hide_dead_channels": False,
+    "new_channels_enabled": True,
+    "test_interval_hours": 24,
+    "test_workers": 4,
+    "test_timeout_seconds": 20,
+    "epg_days_past": 1,
+    "epg_days_future": 7,
+    "number_start": 1,
+}
+
+
+def connect() -> sqlite3.Connection:
+    conn = getattr(_local, "conn", None)
+    if conn is None:
+        config.ensure_dirs()
+        conn = sqlite3.connect(config.DB_PATH, timeout=60, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=60000")
+        _local.conn = conn
+    return conn
+
+
+def close_thread_connection() -> None:
+    conn = getattr(_local, "conn", None)
+    if conn is not None:
+        conn.close()
+        _local.conn = None
+
+
+def init() -> None:
+    connect().executescript(SCHEMA)
+
+
+def q(sql: str, params: tuple | list | dict = ()) -> list[dict]:
+    return [dict(r) for r in connect().execute(sql, params).fetchall()]
+
+
+def one(sql: str, params: tuple | list | dict = ()) -> dict | None:
+    r = connect().execute(sql, params).fetchone()
+    return dict(r) if r else None
+
+
+def run(sql: str, params: tuple | list | dict = ()) -> sqlite3.Cursor:
+    return connect().execute(sql, params)
+
+
+class transaction:
+    """BEGIN IMMEDIATE ... COMMIT/ROLLBACK as a context manager."""
+
+    def __enter__(self):
+        self.conn = connect()
+        self.conn.execute("BEGIN IMMEDIATE")
+        return self.conn
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            self.conn.execute("COMMIT")
+        else:
+            self.conn.execute("ROLLBACK")
+        return False
+
+
+def get_settings() -> dict[str, Any]:
+    out = dict(DEFAULT_SETTINGS)
+    for row in q("SELECT key, value FROM settings"):
+        try:
+            out[row["key"]] = json.loads(row["value"])
+        except ValueError:
+            out[row["key"]] = row["value"]
+    return out
+
+
+def setting(key: str) -> Any:
+    row = one("SELECT value FROM settings WHERE key=?", (key,))
+    if row is None:
+        return DEFAULT_SETTINGS.get(key)
+    return json.loads(row["value"])
+
+
+def set_settings(values: dict[str, Any]) -> None:
+    for k, v in values.items():
+        if k not in DEFAULT_SETTINGS:
+            continue
+        run(
+            "INSERT INTO settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (k, json.dumps(v)),
+        )

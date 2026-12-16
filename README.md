@@ -1,3 +1,111 @@
-# iptv-aggregator
+# IPTV Aggregator
 
-Self-hosted IPTV aggregator.
+A small self-hosted app that pulls in all your IPTV sources, merges duplicate channels into one,
+lets you drop the categories and channels you don't want, tests every stream with `ffprobe`
+(resolution, fps, codecs, bitrate), merges guide data from several XMLTV sources, and serves
+**one M3U playlist plus one XMLTV guide** for your player. Built with IPTV Deck in mind, but any
+player that reads M3U + XMLTV works.
+
+## What it does
+
+| | |
+|---|---|
+| **Sources** | Xtream Codes accounts (live channels via `player_api.php`), M3U links, uploaded M3U files. VOD and series entries are skipped. |
+| **Merging** | `US: CNN HD`, `\|US\| CNN FHD` and `CNN (1080p)` become one channel **CNN** with three streams. Matching ignores country tags and quality words, and can also join streams that share a `tvg-id`. `+1`, `East`/`West` and similar stay separate. |
+| **Filtering** | Turn whole categories on/off per source, add regex name filters (e.g. `24/7`), switch single channels off. |
+| **Stream tests** | `ffprobe` checks each stream on a schedule and records status, width × height, fps, codecs and bitrate. Each source has a **max connections** limit so tests never exceed what your provider allows. |
+| **Best stream** | For each channel, streams are ranked: your *Prefer* pick → working → fewest recent failures → highest resolution → highest fps → source priority. |
+| **Guide (EPG)** | Each provider's own guide is added automatically (Xtream `xmltv.php`, M3U `url-tvg`). Add more XMLTV links (`.xml` or `.xml.gz`). Channels are matched by `tvg-id`, then by name; you can override the match per channel. The output guide only contains your playlist's channels, trimmed to the days you choose. |
+| **Output** | `/playlist.m3u` with `tvg-id`, `tvg-name`, `tvg-chno`, `tvg-logo`, `group-title`, `tvg-type="live"`, and the guide link in the header. `/epg.xml.gz` (and `/epg.xml`). |
+| **Manual fixes** | Rename, regroup, renumber, change logo, merge channels, split a stream out into its own channel, prefer a stream. Edits survive refreshes. |
+
+### How the playlist links to streams
+
+Choose in **Settings → Playlist stream links**:
+
+- **Redirect** (default): each playlist entry points at this server, which sends the player to the
+  channel's best stream *at that moment*. Re-ranking after tests takes effect without reloading the playlist.
+- **Proxy with failover**: the video flows through this server; if a source drops mid-stream it
+  switches to the next one. Uses your server's bandwidth. HLS (`.m3u8`) sources fall back to redirect.
+- **Direct**: the playlist holds the provider URLs. Keeps working if this server is down, but no failover.
+
+If a provider needs a special User-Agent, set it on the source (used for refreshes and tests) and
+also in IPTV Deck's playlist User-Agent setting, since a redirect can't carry headers. Direct mode
+writes the headers into the playlist with `|User-Agent=...`.
+
+## Install on Proxmox (LXC)
+
+**Option A, one command on the Proxmox host.** Creates an unprivileged Debian 12 container
+(2 cores, 1 GB RAM, 8 GB disk, DHCP on `vmbr0`) and installs the app:
+
+```bash
+# the repo is private, so give the container a GitHub token with read access:
+REPO_URL=https://<token>@github.com/mhauser20/iptv-aggregator.git \
+  bash -c "$(curl -fsSL -H 'Authorization: token <token>' \
+  https://raw.githubusercontent.com/mhauser20/iptv-aggregator/main/deploy/proxmox-create-lxc.sh)"
+```
+
+Change defaults with variables, e.g. `CTID=150 STORAGE=local-zfs IP=192.168.1.50/24,gw=192.168.1.1`.
+
+**Option B, an existing Debian/Ubuntu LXC.** Copy or clone the repo into it, then as root:
+
+```bash
+bash deploy/install-lxc.sh
+```
+
+That installs Python, ffmpeg and a systemd service on port 8080, with data in
+`/var/lib/iptv-aggregator`. Update later with `bash /opt/iptv-aggregator/deploy/install-lxc.sh update`.
+Logs: `journalctl -u iptv-aggregator -f`. Settings (port, admin password): `/etc/iptv-aggregator.env`.
+
+## Install with Docker
+
+```bash
+docker compose up -d --build
+```
+
+Data lives in `./data`. Open `http://<host>:8080`.
+
+## Add it to IPTV Deck
+
+1. Open the web UI, add your sources under **Sources**, and wait for the first refresh.
+2. Turn off unwanted categories under **Categories**, then tidy up under **Channels**.
+3. Copy the **Playlist** link from the Dashboard.
+4. In IPTV Deck: **Settings → Playlists → Add playlist → M3U playlist URL**, paste the link.
+   The guide link is in the playlist header (`url-tvg`), so IPTV Deck adds it as **Playlist guide**
+   on its own. On TVs, if the guide doesn't show, add the **Guide** link from the Dashboard on the
+   XMLTV guide page.
+
+Tips:
+- Set **Settings → Public base URL** to the address IPTV Deck will use (e.g. `http://192.168.1.50:8080`),
+  especially if you browse the UI through a different hostname.
+- Keep the playlist link free of `username=`/`password=` so IPTV Deck treats it as a plain M3U.
+  Use the optional **Access token** instead if you want the links protected.
+- IPTV Deck refreshes link playlists automatically; channel number and name changes appear after its next update.
+
+## Configuration
+
+Environment variables:
+
+| Variable | Default | |
+|---|---|---|
+| `DATA_DIR` | `./data` | SQLite database, guide cache, output files |
+| `ADMIN_PASSWORD` | *(none)* | If set, the web UI and API require HTTP basic auth (user `admin`). The playlist, guide and stream links use the access token instead. |
+| `FFPROBE` | `ffprobe` | Path to ffprobe |
+
+Everything else is in the **Settings** tab.
+
+## Development
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest
+.venv/bin/pytest -q            # needs ffmpeg/ffprobe installed
+.venv/bin/uvicorn app.main:app --reload --port 8080
+```
+
+The tests start a fake M3U provider, a fake Xtream provider and fake XMLTV guides on localhost and
+run the whole pipeline: refresh → merge → filter → ffprobe → EPG match → playlist/guide output.
+
+Layout: `app/parsers.py` (M3U/Xtream), `app/sources.py` (refresh), `app/normalize.py` + `app/merge.py`
+(channel matching), `app/probe.py` (ffprobe), `app/epg.py` (guides), `app/output.py` (playlist,
+stream ranking), `app/jobs.py` (background queue + schedule), `app/main.py` (API + player endpoints),
+`app/static/` (web UI).
