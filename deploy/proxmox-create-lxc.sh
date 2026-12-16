@@ -3,7 +3,6 @@
 #   bash proxmox-create-lxc.sh
 # Override any of these: CTID=150 CT_HOSTNAME=iptv STORAGE=local-lvm BRIDGE=vmbr0 bash proxmox-create-lxc.sh
 # BRANCH=feat/x installs a branch instead of main.
-# For a private repo pass a token: REPO_URL=https://<token>@github.com/mhauser20/iptv-aggregator.git
 set -euo pipefail
 
 CTID=${CTID:-$(pvesh get /cluster/nextid)}

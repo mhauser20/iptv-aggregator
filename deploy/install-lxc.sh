@@ -29,7 +29,6 @@ if [[ -f "$SRC_DIR/app/main.py" && "$SRC_DIR" != "$APP_DIR" ]]; then
   mkdir -p "$APP_DIR"
   cp -a "$SRC_DIR/." "$APP_DIR/"
 elif [[ ! -d "$APP_DIR/.git" ]]; then
-  # private repo: set REPO_URL=https://<token>@github.com/mhauser20/iptv-aggregator.git
   git clone -q "$REPO_URL" "$APP_DIR"
 fi
 

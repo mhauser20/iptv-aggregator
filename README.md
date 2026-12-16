@@ -39,10 +39,7 @@ writes the headers into the playlist with `|User-Agent=...`.
 (2 cores, 1 GB RAM, 8 GB disk, DHCP on `vmbr0`) and installs the app:
 
 ```bash
-# the repo is private, so give the container a GitHub token with read access:
-REPO_URL=https://<token>@github.com/mhauser20/iptv-aggregator.git \
-  bash -c "$(curl -fsSL -H 'Authorization: token <token>' \
-  https://raw.githubusercontent.com/mhauser20/iptv-aggregator/main/deploy/proxmox-create-lxc.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/mhauser20/iptv-aggregator/main/deploy/proxmox-create-lxc.sh)"
 ```
 
 Change defaults with variables, e.g. `CTID=150 STORAGE=local-zfs IP=192.168.1.50/24,gw=192.168.1.1`.
