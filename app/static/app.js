@@ -450,6 +450,7 @@ function renderListings(data, previews) {
 
 // ------------------------------------------------------------ EPG
 loaders.epg = async () => {
+  if (!pub.catalogs.length) loadPublic().catch(() => {});
   const rows = await api("/api/epg-sources");
   $("#epg-table").innerHTML = `<tr><th>Name</th><th>URL</th><th>Channels</th><th>Programmes</th><th>Priority</th><th>Last refresh</th><th>On</th><th></th></tr>` +
     rows.map((e) => `<tr class="${e.enabled ? "" : "off"}">
@@ -472,6 +473,51 @@ $("#epg-table").onchange = async (e) => {
   const t = e.target;
   if (t.dataset.en) await put(`/api/epg-sources/${t.dataset.en}`, { enabled: t.checked ? 1 : 0 });
   if (t.dataset.prio) await put(`/api/epg-sources/${t.dataset.prio}`, { priority: +t.value });
+};
+// public guide catalogs
+const pub = { catalogs: [], entries: [] };
+const pubChecked = () => [...document.querySelectorAll("#pub-list input:checked:not(:disabled)")];
+async function loadPublic(refresh = false) {
+  if (!pub.catalogs.length) {
+    pub.catalogs = await api("/api/public-epg");
+    $("#pub-catalog").innerHTML = pub.catalogs.map((c) => `<option value="${c.key}">${esc(c.title)}</option>`).join("");
+  }
+  const key = $("#pub-catalog").value;
+  const cat = pub.catalogs.find((c) => c.key === key);
+  $("#pub-note").innerHTML = `${esc(cat.note)} <a class="link" href="${cat.homepage}" target="_blank" rel="noopener">${esc(cat.homepage)}</a>`;
+  $("#pub-hours").value = cat.refresh_hours;
+  $("#pub-list").innerHTML = `<div class="muted" style="padding:8px">Loading…</div>`;
+  const r = await api(`/api/public-epg/${key}${refresh ? "?refresh=1" : ""}`);
+  if (key !== $("#pub-catalog").value) return;
+  pub.entries = r.entries;
+  $("#pub-error").hidden = !r.error;
+  $("#pub-error").textContent = r.error || "";
+  renderPublic();
+}
+function renderPublic() {
+  const f = $("#pub-filter").value.trim().toLowerCase();
+  const rows = pub.entries.filter((e) => !f || `${e.name} ${e.detail}`.toLowerCase().includes(f));
+  $("#pub-list").innerHTML = rows.map((e) => `<label class="${e.added ? "added" : ""}" title="${esc(e.url)}">
+      <input type="checkbox" value="${esc(e.id)}" ${e.added ? "checked disabled" : ""}>
+      <span>${esc(e.name)}${e.added ? ' <span class="pill ok">added</span>' : ""}${e.detail ? `<div class="d">${esc(e.detail)}</div>` : ""}</span></label>`).join("")
+    || `<div class="muted" style="padding:8px">${pub.entries.length ? "No matches" : "No guides listed"}</div>`;
+  pubSelChanged();
+}
+function pubSelChanged() {
+  const n = pubChecked().length;
+  $("#pub-add").disabled = !n;
+  $("#pub-add").textContent = n ? `Add ${n} selected` : "Add selected";
+}
+$("#pub-catalog").onchange = () => { $("#pub-filter").value = ""; loadPublic(); };
+$("#pub-reload").onclick = () => loadPublic(true);
+$("#pub-filter").oninput = debounce(renderPublic, 150);
+$("#pub-list").onchange = pubSelChanged;
+$("#pub-add").onclick = async () => {
+  const ids = pubChecked().map((i) => i.value);
+  if (!ids.length) return;
+  $("#pub-add").disabled = true;
+  await post(`/api/public-epg/${$("#pub-catalog").value}`, { ids, priority: +$("#pub-priority").value, refresh_hours: +$("#pub-hours").value });
+  await loadPublic(); loaders.epg(); refreshStatus();
 };
 $("#epg-form").onsubmit = async (e) => {
   e.preventDefault();
