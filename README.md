@@ -54,6 +54,29 @@ That installs Python, ffmpeg and a systemd service on port 8080, with data in
 `/var/lib/iptv-aggregator`. Update later with `bash /opt/iptv-aggregator/deploy/install-lxc.sh update`.
 Logs: `journalctl -u iptv-aggregator -f`. Settings (port, admin password): `/etc/iptv-aggregator.env`.
 
+### Restarts, updates and backups
+
+Everything you set is saved to disk the moment you save it, so restarting the LXC (or the whole
+Proxmox host) keeps it all: settings, the access token, sources and their logins, guide sources,
+category on/off choices, name filters, channel renames/numbers/merges, preferred streams and the
+last stream test results. The container is created with **Start at boot** on, and the service
+starts with it.
+
+Work that a restart cuts off picks up again on its own: a stream test run that was going starts
+again shortly after boot, and a source whose first refresh never finished is refreshed. A manual
+"Refresh all" or "Test all" clicked just before a restart is not repeated; the schedule catches up.
+
+What lives where:
+
+| | |
+|---|---|
+| `/var/lib/iptv-aggregator/` | Database with all options and channels, guide cache, output files, uploaded M3U files |
+| `/etc/iptv-aggregator.env` | Port and admin password |
+| `/opt/iptv-aggregator/` | Program code only; `install-lxc.sh update` replaces it and leaves your data alone |
+
+To back up, include the container in a Proxmox backup job (Datacenter → Backup), or copy the two
+paths above while the service is stopped (`systemctl stop iptv-aggregator`).
+
 ## Install with Docker
 
 ```bash

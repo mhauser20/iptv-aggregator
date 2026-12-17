@@ -57,9 +57,12 @@ def refresh_all() -> None:
 def test_streams(scope: str = "enabled") -> None:
     ids = probe.streams_to_test(scope)
     _note(f"testing {len(ids)} streams")
-    res = probe.test_streams(ids)
+    try:
+        res = probe.test_streams(ids)
+    finally:
+        # written when the run ends, so a run cut off by a restart is started again
+        _mark("last_test")
     _note(f"tests done: {res['ok']} ok, {res['dead']} dead")
-    _mark("last_test")
     rebuild_outputs()
 
 
@@ -131,30 +134,36 @@ def _ts(s: str | None) -> datetime | None:
 
 
 def _due(last: str | None, hours: float) -> bool:
+    t = _ts(last)
+    if t is None:
+        return True  # never refreshed (e.g. first refresh cut off by a restart)
     if not hours or hours <= 0:
         return False
-    t = _ts(last)
-    return t is None or datetime.now(timezone.utc) - t >= timedelta(hours=hours)
+    return datetime.now(timezone.utc) - t >= timedelta(hours=hours)
+
+
+def schedule_due() -> None:
+    """Queue every refresh and stream test that is due. Runs every minute and right after startup."""
+    changed = False
+    for s in db.q("SELECT id, last_refresh, refresh_hours FROM sources WHERE enabled=1"):
+        if _due(s["last_refresh"], s["refresh_hours"]):
+            changed |= enqueue("refresh_source", s["id"])
+    for e in db.q("SELECT id, last_refresh, refresh_hours FROM epg_sources WHERE enabled=1"):
+        if _due(e["last_refresh"], e["refresh_hours"]):
+            changed |= enqueue("refresh_epg", e["id"])
+    if changed:
+        enqueue("rebuild")
+    hours = float(db.setting("test_interval_hours") or 0)
+    last = _last("last_test")
+    if hours > 0 and (last is None or datetime.now(timezone.utc) - last >= timedelta(hours=hours)):
+        enqueue("test_streams", "enabled")  # de-duplicated while queued or running
 
 
 def _scheduler() -> None:
     time.sleep(5)
     while True:
         try:
-            changed = False
-            for s in db.q("SELECT id, last_refresh, refresh_hours FROM sources WHERE enabled=1"):
-                if _due(s["last_refresh"], s["refresh_hours"]):
-                    changed |= enqueue("refresh_source", s["id"])
-            for e in db.q("SELECT id, last_refresh, refresh_hours FROM epg_sources WHERE enabled=1"):
-                if _due(e["last_refresh"], e["refresh_hours"]):
-                    changed |= enqueue("refresh_epg", e["id"])
-            if changed:
-                enqueue("rebuild")
-            hours = float(db.setting("test_interval_hours") or 0)
-            last = _last("last_test")
-            if hours > 0 and (last is None or datetime.now(timezone.utc) - last >= timedelta(hours=hours)):
-                _mark("last_test")
-                enqueue("test_streams", "enabled")
+            schedule_due()
         except Exception:
             log.exception("scheduler tick failed")
         time.sleep(60)
