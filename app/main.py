@@ -609,6 +609,17 @@ def add_epg(data: dict = Body(...)):
     return {"id": cur.lastrowid}
 
 
+@app.put("/api/epg-sources/order")
+def order_epg(data: dict = Body(...)):
+    """{"ids": [...]} top first -> priorities n..1, so the top guide wins ties."""
+    ids = [int(i) for i in data.get("ids") or []]
+    with db.transaction() as conn:
+        for i, eid in enumerate(ids):
+            conn.execute("UPDATE epg_sources SET priority=? WHERE id=?", (len(ids) - i, eid))
+    jobs.enqueue("rebuild")
+    return {"ok": True}
+
+
 @app.put("/api/epg-sources/{eid}")
 def update_epg(eid: int, data: dict = Body(...)):
     vals = {k: data[k] for k in EPG_FIELDS if k in data}

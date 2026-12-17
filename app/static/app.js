@@ -452,8 +452,9 @@ function renderListings(data, previews) {
 loaders.epg = async () => {
   if (!pub.catalogs.length) loadPublic().catch(() => {});
   const rows = await api("/api/epg-sources");
-  $("#epg-table").innerHTML = `<tr><th>Name</th><th>URL</th><th>Channels</th><th>Programmes</th><th>Priority</th><th>Last refresh</th><th>On</th><th></th></tr>` +
-    rows.map((e) => `<tr class="${e.enabled ? "" : "off"}">
+  $("#epg-table").innerHTML = `<tr><th></th><th>Name</th><th>URL</th><th>Channels</th><th>Programmes</th><th>Priority</th><th>Last refresh</th><th>On</th><th></th></tr>` +
+    rows.map((e) => `<tr class="${e.enabled ? "" : "off"}" data-id="${e.id}">
+      <td class="drag" draggable="true" title="Drag to change priority">⠿</td>
       <td>${esc(e.name)}${e.origin_source_id ? ' <span class="pill">provider</span>' : ""}${e.last_error ? `<div class="err">${esc(e.last_error)}</div>` : ""}</td>
       <td class="muted" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.url)}</td>
       <td>${e.channel_count}</td><td>${e.programme_count.toLocaleString()}</td>
@@ -463,6 +464,40 @@ loaders.epg = async () => {
       <td><button class="small" data-act="refresh" data-id="${e.id}">Refresh</button>
           <button class="small danger" data-act="delete" data-id="${e.id}">Delete</button></td></tr>`).join("");
 };
+// drag guide rows to set priority (top = highest)
+let dragRow = null;
+const clearDrop = () => document.querySelectorAll("#epg-table tr.drop-before, #epg-table tr.drop-after")
+  .forEach((r) => r.classList.remove("drop-before", "drop-after"));
+$("#epg-table").addEventListener("dragstart", (e) => {
+  dragRow = e.target.closest("tr[data-id]");
+  if (!dragRow) return;
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", dragRow.dataset.id);
+  e.dataTransfer.setDragImage(dragRow, 20, 20);
+  dragRow.classList.add("dragging");
+});
+$("#epg-table").addEventListener("dragover", (e) => {
+  const tr = e.target.closest("tr[data-id]");
+  if (!dragRow || !tr || tr === dragRow) return;
+  e.preventDefault();
+  clearDrop();
+  const r = tr.getBoundingClientRect();
+  tr.classList.add(e.clientY < r.top + r.height / 2 ? "drop-before" : "drop-after");
+});
+$("#epg-table").addEventListener("drop", async (e) => {
+  const tr = e.target.closest("tr[data-id]");
+  if (!dragRow || !tr || tr === dragRow) return;
+  e.preventDefault();
+  if (tr.classList.contains("drop-before")) tr.before(dragRow); else tr.after(dragRow);
+  clearDrop();
+  const ids = [...document.querySelectorAll("#epg-table tr[data-id]")].map((r) => +r.dataset.id);
+  await put("/api/epg-sources/order", { ids });
+  loaders.epg(); refreshStatus();
+});
+$("#epg-table").addEventListener("dragend", () => {
+  if (dragRow) dragRow.classList.remove("dragging");
+  dragRow = null; clearDrop();
+});
 $("#epg-table").onclick = async (e) => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.act === "refresh") await post(`/api/epg-sources/${b.dataset.id}/refresh`);
@@ -472,7 +507,7 @@ $("#epg-table").onclick = async (e) => {
 $("#epg-table").onchange = async (e) => {
   const t = e.target;
   if (t.dataset.en) await put(`/api/epg-sources/${t.dataset.en}`, { enabled: t.checked ? 1 : 0 });
-  if (t.dataset.prio) await put(`/api/epg-sources/${t.dataset.prio}`, { priority: +t.value });
+  if (t.dataset.prio) { await put(`/api/epg-sources/${t.dataset.prio}`, { priority: +t.value }); loaders.epg(); }
 };
 // public guide catalogs
 const pub = { catalogs: [], entries: [] };
