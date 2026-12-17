@@ -115,6 +115,23 @@ CREATE TABLE IF NOT EXISTS epg_channels (
     PRIMARY KEY (epg_source_id, xml_id)
 );
 
+-- map provider categories to output groups; first match by position wins
+CREATE TABLE IF NOT EXISTS category_rules (
+    id INTEGER PRIMARY KEY,
+    position INTEGER NOT NULL DEFAULT 0,
+    source_id INTEGER REFERENCES sources(id) ON DELETE CASCADE,
+    match_type TEXT NOT NULL DEFAULT 'exact' CHECK (match_type IN ('exact', 'regex')),
+    pattern TEXT NOT NULL,
+    action TEXT NOT NULL DEFAULT 'map' CHECK (action IN ('map', 'drop')),
+    target_group TEXT DEFAULT ''
+);
+
+-- user's order of output groups in the playlist
+CREATE TABLE IF NOT EXISTS group_order (
+    name TEXT PRIMARY KEY,
+    position INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS name_filters (
     id INTEGER PRIMARY KEY,
     pattern TEXT NOT NULL,

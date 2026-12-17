@@ -10,7 +10,7 @@ import logging
 import re
 from collections import Counter, defaultdict
 
-from . import db
+from . import categories, db
 from .normalize import clean_display_name, normalize, normalize_tvg_id
 
 log = logging.getLogger(__name__)
@@ -55,7 +55,16 @@ def eligible_streams() -> list[dict]:
     filters = compiled_name_filters()
     if filters:
         rows = [r for r in rows if not any(f.search(r["name"]) for f in filters)]
-    return rows
+    # category rules: map provider categories to output groups, or drop them
+    rules = categories.load()
+    out = []
+    for r in rows:
+        g = rules.resolve(r["source_id"], r["group_title"])
+        if g is categories.DROP:
+            continue
+        r["out_group"] = g
+        out.append(r)
+    return out
 
 
 def _pick(values: list[tuple[int, str]]) -> str:
@@ -142,7 +151,7 @@ def rebuild_channels() -> dict:
             members_by_channel[cid].append(by_id[sid])
         for cid, members in members_by_channel.items():
             name = _pick([(m["source_priority"], clean_display_name(m["name"], strip)) for m in members])
-            group = _pick([(m["source_priority"], m["group_title"]) for m in members])
+            group = _pick([(m["source_priority"], m["out_group"]) for m in members])
             logo = _pick([(m["source_priority"], m["logo"]) for m in members])
             conn.execute(
                 """UPDATE channels SET auto_name=?,
@@ -230,11 +239,13 @@ def detach_stream(stream_id: int, new_channel_name: str | None = None) -> int:
         raise ValueError("stream not found")
     strip = bool(db.setting("strip_country_prefix"))
     name = new_channel_name or clean_display_name(s["name"], strip)
+    group = categories.load().resolve(s["source_id"], s["group_title"])
+    group = s["group_title"] if group is categories.DROP else group
     with db.transaction() as conn:
         cid = conn.execute(
             "INSERT INTO channels(name, auto_name, name_override, group_title, logo, enabled) "
             "VALUES(?,?,?,?,?,1)",
-            (name, name, 1 if new_channel_name else 0, s["group_title"], s["logo"]),
+            (name, name, 1 if new_channel_name else 0, group, s["logo"]),
         ).lastrowid
         conn.execute("UPDATE streams SET pinned_channel_id=?, channel_id=? WHERE id=?",
                      (cid, cid, stream_id))
