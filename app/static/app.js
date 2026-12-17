@@ -435,6 +435,16 @@ function renderUpdate(u) {
   $("#upd-version").innerHTML = `Running version <b>${esc(l.version)}</b>` +
     (l.commit ? `, commit <code>${esc(short(l.commit))}</code> on <b>${esc(l.branch || "detached")}</b>` +
       (l.committed ? ` (${esc(ago(l.committed))})` : "") : "");
+  const verText = `v${l.version}` + (l.commit ? ` · ${short(l.commit)}` : "");
+  $("#app-version").textContent = verText;
+  $("#app-version").title = l.commit ? `${l.branch || "detached"} ${l.commit}` : "";
+  $("#settings-version").innerHTML = `Version <b>${esc(l.version)}</b>` +
+    (l.commit ? `, commit <code>${esc(short(l.commit))}</code> on <b>${esc(l.branch || "detached")}</b>` +
+      (l.committed ? `, from ${esc(new Date(l.committed).toLocaleString())}` : "") : "");
+  const offBranch = l.commit && l.branch !== l.update_branch && l.mode !== "docker";
+  $("#upd-branch").hidden = !offBranch;
+  $("#upd-branch").textContent = offBranch
+    ? `Installed from branch "${l.branch || "detached"}". Updates follow "${l.update_branch}", so the next update switches to it.` : "";
   let summary = "";
   if (!c) summary = "Not checked yet. Click Check now.";
   else if (c.error) summary = c.error;

@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-  <h1>IPTV Aggregator</h1>
+  <h1>IPTV Aggregator <span id="app-version" class="ver"></span></h1>
   <nav id="tabs">
     <a data-tab="dashboard" class="active">Dashboard</a>
     <a data-tab="sources">Sources</a>
@@ -176,6 +176,7 @@
 <section id="tab-settings" class="tab">
   <div class="panel">
     <h2>Settings</h2>
+    <p id="settings-version" class="hint"></p>
     <form id="settings-form" class="form">
       <label class="span2">Public base URL <input name="base_url" placeholder="http://192.168.1.50:8080 (blank = use the address you browse with)"></label>
       <label>Playlist stream links
@@ -212,6 +213,7 @@
   <div class="panel" id="updates">
     <h2>Updates</h2>
     <p id="upd-version"></p>
+    <p id="upd-branch" class="hint warn" hidden></p>
     <p id="upd-summary" class="hint"></p>
     <ul id="upd-commits"></ul>
     <div class="toolbar">

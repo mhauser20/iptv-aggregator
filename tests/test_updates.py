@@ -181,3 +181,38 @@ def test_self_update_script(install):
     assert git(install["app"], "rev-parse", "HEAD") == before
     p = updates.progress()
     assert p["state"] == "failed" and "git pull failed" in p["log"]
+
+
+def test_install_from_feature_branch_moves_to_main(install, fake_github):
+    """An LXC cloned from a feature branch must still get main's updates."""
+    fake_github.origin = install["origin"]
+    git(install["work"], "push", "-q", "origin", "HEAD:refs/heads/feat/old")
+    git(install["app"], "fetch", "-q", str(install["origin"]), "feat/old:feat/old")
+    git(install["app"], "checkout", "-q", "feat/old")
+    new = push_commit(install, "On main only")
+
+    loc = updates.local()
+    assert loc["branch"] == "feat/old" and loc["update_branch"] == "main"
+    c = updates.check(force=True)
+    assert c["available"] and c["behind"] == 1
+    assert "main" in fake_github.calls[-1]
+
+    stub = install["tmp"] / "bin"
+    stub.mkdir()
+    (stub / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+    (stub / "systemctl").chmod(0o755)
+    sysd = install["tmp"] / "systemd"
+    sysd.mkdir()
+    env = {**os.environ, "APP_DIR": str(install["app"]), "DATA_DIR": str(install["data"]),
+           "SYSTEMD_DIR": str(sysd), "ALLOW_NON_ROOT": "1", "PATH": f"{stub}:{os.environ['PATH']}"}
+    r = subprocess.run(["bash", str(ROOT / "deploy" / "self-update.sh")], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr + (install["data"] / "update.log").read_text()
+    assert git(install["app"], "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert git(install["app"], "rev-parse", "HEAD") == new
+    assert "Switching from branch feat/old to main" in (install["data"] / "update.log").read_text()
+
+
+def test_ui_files_are_revalidated():
+    with TestClient(app) as client:
+        assert client.get("/").headers["cache-control"] == "no-cache"
+        assert client.get("/static/app.js").headers["cache-control"] == "no-cache"

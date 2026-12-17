@@ -69,7 +69,7 @@ again shortly after boot, and a source whose first refresh never finished is ref
 "Refresh all" or "Test all" clicked just before a restart is not repeated; the schedule catches up.
 
 **Updating from the web UI.** The header shows **Update available** when GitHub has newer commits on
-the branch you installed from; Settings → Updates lists them. **Update now** pulls the code, installs
+`main` (even if you installed from another branch; set `UPDATE_BRANCH` in `/etc/iptv-aggregator.env` to follow another); Settings → Updates lists them. **Update now** pulls the code, installs
 Python packages and restarts the service (a few seconds); the page reloads on the new version. Your data
 is never touched. The service runs as an unprivileged user, so the button only drops a request file in
 `/var/lib/iptv-aggregator`; a root systemd unit (`iptv-aggregator-update.path`) picks it up and runs

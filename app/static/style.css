@@ -65,3 +65,5 @@ button:disabled { opacity: .35; cursor: default; }
 #upd-commits { margin: 6px 0 12px; padding-left: 18px; max-height: 220px; overflow: auto; }
 #upd-commits code { color: var(--muted); margin-right: 6px; }
 #upd-log { max-height: 260px; overflow: auto; }
+h1 .ver { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+.hint.warn { color: var(--warn); }

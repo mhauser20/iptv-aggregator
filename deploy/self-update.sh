@@ -9,6 +9,8 @@ APP_DIR=${APP_DIR:-/opt/iptv-aggregator}
 DATA_DIR=${DATA_DIR:-/var/lib/iptv-aggregator}
 SERVICE=${SERVICE:-iptv-aggregator}
 SYSTEMD_DIR=${SYSTEMD_DIR:-/etc/systemd/system}
+# updates follow this branch (set UPDATE_BRANCH in /etc/iptv-aggregator.env to pin another)
+BRANCH=${UPDATE_BRANCH:-main}
 REQUEST="$DATA_DIR/update-requested"
 STATUS="$DATA_DIR/update-status.json"
 LOG="$DATA_DIR/update.log"
@@ -36,8 +38,15 @@ fail() { echo "FAILED: $1" >> "$LOG"; status failed "$1"; echo "Update failed: $
 
 status running "Updating"
 
-step "Fetching new code"
-git_ pull --ff-only >> "$LOG" 2>&1 || fail "git pull failed (local changes or diverged branch?)"
+step "Fetching new code from $BRANCH"
+git_ fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" >> "$LOG" 2>&1 || fail "git fetch of $BRANCH failed"
+CURRENT=$(git_ rev-parse --abbrev-ref HEAD)
+if [[ "$CURRENT" == "$BRANCH" ]]; then
+  git_ merge --ff-only "origin/$BRANCH" >> "$LOG" 2>&1 || fail "git pull failed (local changes or diverged branch?)"
+else
+  step "Switching from branch $CURRENT to $BRANCH"
+  git_ checkout -B "$BRANCH" --track "origin/$BRANCH" >> "$LOG" 2>&1 || fail "could not switch to $BRANCH (local changes?)"
+fi
 NEW=$(git_ rev-parse HEAD)
 
 step "Installing Python packages"
