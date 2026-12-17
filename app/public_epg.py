@@ -17,6 +17,18 @@ OPEN_EPG_PAGE = "https://www.open-epg.com/app/guides.php"
 OPEN_EPG_FILE = "https://www.open-epg.com/files/{slug}.xml.gz"
 EPGENIUS_API = "https://epgenius.org/api/public/playlists"
 EPGENIUS_FILE = "https://github.com/ferteque/Curated-M3U-Repository/raw/refs/heads/main/epg{id}.xml.gz"
+# EPGenius keeps its guide files in this public GitHub repo; its file list is the fallback catalog.
+EPGENIUS_REPO_LIST = "https://api.github.com/repos/ferteque/Curated-M3U-Repository/contents/?ref=main"
+
+# Known EPGenius guides (id -> IPTV service, list owner), used for labels and as the last-resort list.
+EPGENIUS_KNOWN = {
+    1: ("Strong 8k", "Ferteque"), 2: ("Strong 8k", "jams"), 6: ("Strong 8k", "GanjaRelease"),
+    9: ("Trex", "GanjaRelease"), 13: ("Strong 8k", "Ferteque"), 14: ("Strong 8k", "tropaz"),
+    15: ("Trex", "tropaz"), 28: ("Eagle 4k / Dream 4k", "z06tim"), 29: ("B1G", "z06tim"),
+    31: ("Strong 8k", "Safinn"), 32: ("Strong 8k", "riaba-aggr"), 37: ("Magnum / Golden", "diZMunky"),
+    38: ("Strong 8k", "Koalamanx"), 41: ("Dream 4k / Eagle 4k", "SemperSolus"),
+    42: ("Strong 8k", "Koalamanx"), 43: ("Strong 8k", "gtbinh"), 47: ("Strong 8k", "Pietro395"),
+}
 
 # Country guides listed on the Open-EPG Guides page (December 2026). Used when the page can't be read.
 OPEN_EPG_COUNTRIES = (
@@ -86,27 +98,58 @@ def _text(v) -> str:
     return html.unescape(str(v or "")).strip()
 
 
-def _epgenius() -> tuple[list[dict], str | None]:
-    try:
-        data = _get(EPGENIUS_API).json()
-    except Exception as e:
-        return [], f"Couldn't read EPGenius ({e})"
+def _epgenius_entry(pid: str, url: str = "", service: str = "", owner: str = "", detail: str = "") -> dict:
+    known = EPGENIUS_KNOWN.get(int(pid)) if pid.isdigit() else None
+    if known:
+        service, owner = service or known[0], owner or known[1]
+    name = " · ".join(x for x in (f"Guide {pid}", service, owner) if x)
+    return {"id": pid, "name": name, "detail": detail, "url": url or EPGENIUS_FILE.format(id=pid)}
+
+
+def _epgenius_api() -> list[dict]:
+    data = _get(EPGENIUS_API).json()
     if isinstance(data, dict):  # tolerate {"playlists": [...]}
         data = next((v for v in data.values() if isinstance(v, list)), [])
     out = []
     for p in data if isinstance(data, list) else []:
         if not isinstance(p, dict) or p.get("id") in (None, ""):
             continue
-        pid = str(p["id"])
-        url = _text(p.get("github_epg_url")) or EPGENIUS_FILE.format(id=pid)
-        if not url.startswith(("http://", "https://")):
+        url = _text(p.get("github_epg_url"))
+        if url and not url.startswith(("http://", "https://")):
             continue
-        owner, service = _text(p.get("owner")), _text(p.get("service_name") or p.get("service"))
-        name = " · ".join(x for x in (f"#{pid}", service, owner) if x)
         detail = " · ".join(x for x in (_text(p.get("countries")), _text(p.get("main_categories"))) if x)
-        out.append({"id": pid, "name": name, "detail": detail, "url": url})
+        out.append(_epgenius_entry(str(p["id"]), url, _text(p.get("service_name") or p.get("service")),
+                                   _text(p.get("owner")), detail))
+    return out
+
+
+def _epgenius_repo() -> list[dict]:
+    files = _get(EPGENIUS_REPO_LIST).json()
+    ids = {m.group(1) for f in files if isinstance(f, dict)
+           for m in [re.fullmatch(r"epg(\d+)\.xml\.gz", str(f.get("name", "")))] if m}
+    return [_epgenius_entry(i) for i in ids]
+
+
+def _epgenius() -> tuple[list[dict], str | None]:
+    """EPGenius's own list when it answers, else the guide files in its GitHub repo, else a built-in list."""
+    out, errors = [], []
+    for fetch, label in ((_epgenius_api, "EPGenius"), (_epgenius_repo, "the EPGenius guide repo on GitHub")):
+        try:
+            out = fetch()
+        except Exception as e:
+            errors.append(f"Couldn't read {label} ({e})")
+            continue
+        if out:
+            break
+        errors.append(f"{label} listed no guides")
+    error = None
+    if not out:
+        out = [_epgenius_entry(str(i)) for i in EPGENIUS_KNOWN]
+        error = "; ".join(errors) + ". Showing the built-in list."
+    for e in out:
+        e["detail"] = e["detail"] or "Community guide, updated several times a day"
     out.sort(key=lambda e: int(e["id"]) if e["id"].isdigit() else 1 << 30)
-    return out, None
+    return out, error
 
 
 CATALOGS = {

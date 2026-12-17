@@ -23,6 +23,10 @@ PLAYLISTS = [
 ]
 
 
+REPO = [{"name": ".github", "type": "dir"}, {"name": "epg6.xml.gz", "type": "file"},
+        {"name": "epg59.xml.gz", "type": "file"}, {"name": "README.md", "type": "file"}]
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -32,6 +36,8 @@ class Handler(BaseHTTPRequestHandler):
             body, ctype = GUIDES_PAGE, "text/html"
         elif self.path == "/playlists":
             body, ctype = json.dumps(PLAYLISTS).encode(), "application/json"
+        elif self.path == "/repo":
+            body, ctype = json.dumps(REPO).encode(), "application/json"
         else:
             self.send_response(503)
             self.end_headers()
@@ -59,6 +65,7 @@ def client(site, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path / "output")
     monkeypatch.setattr(public_epg, "OPEN_EPG_PAGE", f"{site}/guides.php")
     monkeypatch.setattr(public_epg, "EPGENIUS_API", f"{site}/playlists")
+    monkeypatch.setattr(public_epg, "EPGENIUS_REPO_LIST", f"{site}/repo")
     queued = []
     monkeypatch.setattr(jobs, "enqueue", lambda name, *a: queued.append((name, *a)) or True)
     public_epg.clear_cache()
@@ -114,16 +121,28 @@ def test_epgenius_catalog(client):
     assert [e["id"] for e in r["entries"]] == ["6", "9"]
     six, nine = r["entries"]
     assert six["url"] == "https://example.org/epg6.xml.gz"
-    assert six["name"] == "#6 · Strong 8k · GanjaRelease"
+    assert six["name"] == "Guide 6 · Strong 8k · GanjaRelease"
     assert six["detail"] == "US, UK · Sports"
     assert nine["url"].endswith("/epg9.xml.gz")  # no github_epg_url: fall back to the repo pattern
     assert client.post("/api/public-epg/epgenius", json={"ids": ["9"]}).json()["added"] == 1
     assert db.one("SELECT refresh_hours FROM epg_sources")["refresh_hours"] == 12
 
 
-def test_epgenius_down_and_unknown_catalog(client, site, monkeypatch):
-    monkeypatch.setattr(public_epg, "EPGENIUS_API", f"{site}/down")
+def test_epgenius_api_gone_uses_github_repo(client, site, monkeypatch):
+    monkeypatch.setattr(public_epg, "EPGENIUS_API", f"{site}/down")  # the site's API answered 404 for mike
     r = client.get("/api/public-epg/epgenius").json()
-    assert r["entries"] == [] and "EPGenius" in r["error"]
+    assert r["error"] is None
+    assert [(e["id"], e["name"]) for e in r["entries"]] == [
+        ("6", "Guide 6 · Strong 8k · GanjaRelease"), ("59", "Guide 59")]
+    assert r["entries"][1]["url"] == \
+        "https://github.com/ferteque/Curated-M3U-Repository/raw/refs/heads/main/epg59.xml.gz"
+
+
+def test_epgenius_all_down_uses_builtin_and_unknown_catalog(client, site, monkeypatch):
+    monkeypatch.setattr(public_epg, "EPGENIUS_API", f"{site}/down")
+    monkeypatch.setattr(public_epg, "EPGENIUS_REPO_LIST", f"{site}/down")
+    r = client.get("/api/public-epg/epgenius").json()
+    assert "built-in" in r["error"]
+    assert len(r["entries"]) == len(public_epg.EPGENIUS_KNOWN)
     assert client.get("/api/public-epg/nope").status_code == 404
     assert [c["key"] for c in client.get("/api/public-epg").json()] == ["open-epg", "epgenius"]
