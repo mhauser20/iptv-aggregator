@@ -463,6 +463,44 @@ def _set_guides(cid: int, data: dict) -> None:
         db.set_channel_guides(conn, cid, guides)
 
 
+def _listing_window(hours_past: float, hours_future: float):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    return now - timedelta(hours=min(max(hours_past, 0), 48)), now + timedelta(hours=min(max(hours_future, 1), 24 * 14))
+
+
+def _iso_programmes(progs: list[dict]) -> list[dict]:
+    return [{**p, "start": p["start"].isoformat(), "stop": p["stop"].isoformat()} for p in progs]
+
+
+@app.get("/api/channels/{cid}/listings")
+def channel_listings(cid: int, hours_past: float = 2, hours_future: float = 24):
+    """What each of the channel's guides lists for the window, and the merged result
+    that goes into epg.xml, so guides can be compared side by side."""
+    if not db.one("SELECT id FROM channels WHERE id=?", (cid,)):
+        raise HTTPException(404)
+    lo, hi = _listing_window(hours_past, hours_future)
+    guides = [g for g in _channel_guides(cid) if g["source_enabled"]]
+    r = epg.compare([(g["epg_source_id"], g["xml_id"]) for g in guides], lo, hi)
+    return {
+        "from": lo.isoformat(), "to": hi.isoformat(),
+        "guides": [{"epg_source_id": g["epg_source_id"], "xml_id": g["xml_id"], "source_name": g["source_name"],
+                    "programmes": _iso_programmes(p)} for g, p in zip(guides, r["guides"])],
+        "merged": _iso_programmes(r["merged"]),
+    }
+
+
+@app.get("/api/epg-sources/{eid}/listings")
+def guide_channel_listings(eid: int, xml_id: str, hours_past: float = 2, hours_future: float = 24):
+    """Listings of any one guide channel, to preview it before adding it to a channel."""
+    src = db.one("SELECT name FROM epg_sources WHERE id=?", (eid,))
+    if not src:
+        raise HTTPException(404)
+    lo, hi = _listing_window(hours_past, hours_future)
+    return {"epg_source_id": eid, "xml_id": xml_id, "source_name": src["name"],
+            "programmes": _iso_programmes(epg.listings(eid, xml_id, lo, hi))}
+
+
 @app.put("/api/channels/{cid}/epg")
 def put_channel_guides(cid: int, data: dict = Body(...)):
     """{"guides": [{"epg_source_id", "xml_id"}, ...]} in rank order, [] for no guide,

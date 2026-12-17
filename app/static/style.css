@@ -67,3 +67,15 @@ button:disabled { opacity: .35; cursor: default; }
 #upd-log { max-height: 260px; overflow: auto; }
 h1 .ver { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
 .hint.warn { color: var(--warn); }
+.listings { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; position: relative; }
+.listing-grid th { position: sticky; top: 0; background: var(--panel); z-index: 1; min-width: 170px; vertical-align: bottom; }
+.listing-grid th:first-child { min-width: 60px; }
+.listing-grid td { vertical-align: top; font-size: 13px; }
+.listing-grid td.cont { border-bottom-color: transparent; border-left: 2px solid #333a4a; }
+.listing-grid td.gap { color: var(--bad); font-size: 12px; opacity: .7; }
+.listing-grid td.now { background: rgba(79,140,255,.10); }
+.listing-grid td.prog.now { box-shadow: inset 3px 0 0 var(--accent); }
+.listing-grid td:nth-child(2) { background-color: rgba(60,207,122,.05); }
+.listing-grid th.merged { background: #182520; }
+.listing-grid tr.day td { color: var(--muted); font-size: 12px; font-weight: 600; background: #12151b; }
+.listing-grid tr:hover td { background: inherit; }

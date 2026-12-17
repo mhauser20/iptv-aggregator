@@ -7,6 +7,7 @@ import shutil
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 import httpx
 from lxml import etree
@@ -203,6 +204,118 @@ def _overlaps(start: datetime, stop: datetime, taken: list[tuple[datetime, datet
     return False
 
 
+def merge_ranked(cands: list[tuple]) -> tuple[list[tuple], int | None]:
+    """Gap-fill one channel's candidates: (rank, start, stop, payload) tuples.
+
+    Every programme of the best rank that has any is kept; lower ranks only fill
+    time that is still free. Returns (accepted sorted by start, that best rank).
+    """
+    if not cands:
+        return [], None
+    cands = sorted(cands, key=lambda c: (c[0], c[1]))
+    top = cands[0][0]
+    taken: list[tuple[datetime, datetime]] = []
+    accepted = []
+    for c in cands:
+        rank, start, stop = c[0], c[1], c[2]
+        if rank != top and _overlaps(start, stop, taken):
+            continue
+        bisect.insort(taken, (start, stop))
+        accepted.append(c)
+    accepted.sort(key=lambda a: a[1])
+    return accepted, top
+
+
+_CHUNK = 4 << 20
+_END = b"</programme>"
+
+
+def _programme_fragments(path: Path, xml_ids: set[str]):
+    """Yield (xml_id, bytes of one <programme> element) for the given guide channels.
+
+    Searches the raw text for channel="id" instead of parsing every element, which
+    is many times faster on big provider guides; only the hits are parsed.
+    """
+    needles: dict[bytes, str] = {}
+    for x in xml_ids:
+        for q in ('"', "'"):
+            esc = xml_escape(x, {q: "&quot;" if q == '"' else "&apos;"})
+            needles[f"channel={q}{esc}{q}".encode()] = x
+    tail = b""
+    with _open_xml(path) as f:
+        while True:
+            chunk = f.read(_CHUNK)
+            buf = tail + chunk
+            if chunk:
+                cut = buf.rfind(_END)
+                if cut < 0:
+                    tail = buf
+                    continue
+                cut += len(_END)
+                head, tail = buf[:cut], buf[cut:]
+            else:
+                head, tail = buf, b""
+            for needle, xml_id in needles.items():
+                pos = head.find(needle)
+                while pos >= 0:
+                    a = head.rfind(b"<programme", 0, pos)
+                    if a >= 0 and head.find(b">", a, pos) < 0:  # needle is inside the opening tag
+                        b = head.find(_END, pos)
+                        if b >= 0:
+                            yield xml_id, head[a:b + len(_END)]
+                    pos = head.find(needle, pos + 1)
+            if not chunk:
+                return
+
+
+_RECOVER = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
+_listing_cache: dict[tuple, list[dict]] = {}
+
+
+def listings(epg_source_id: int, xml_id: str, lo: datetime, hi: datetime) -> list[dict]:
+    """Programmes of one guide channel overlapping [lo, hi], sorted by start.
+
+    Each item: start, stop (datetimes, UTC), title, subtitle, desc. Results are
+    cached in memory per guide file version; nothing here is a setting.
+    """
+    path = cache_path(epg_source_id)
+    if not path.exists():
+        return []
+    key = (epg_source_id, xml_id, path.stat().st_mtime_ns, lo.replace(minute=0, second=0, microsecond=0), hi - lo)
+    hit = _listing_cache.get(key)
+    if hit is not None:
+        return hit
+    out, seen = [], set()
+    for _, frag in _programme_fragments(path, {xml_id}):
+        el = etree.fromstring(frag, _RECOVER)
+        if el is None:
+            continue
+        start = _parse_xmltv_time(el.get("start"))
+        stop = _parse_xmltv_time(el.get("stop")) or start
+        if not start or stop < lo or start > hi or (start, el.findtext("title")) in seen:
+            continue
+        seen.add((start, el.findtext("title")))
+        out.append({"start": start, "stop": stop, "title": (el.findtext("title") or "").strip(),
+                    "subtitle": (el.findtext("sub-title") or "").strip(),
+                    "desc": (el.findtext("desc") or "").strip()[:400]})
+    out.sort(key=lambda p: p["start"])
+    if len(_listing_cache) > 200:
+        _listing_cache.clear()
+    _listing_cache[key] = out
+    return out
+
+
+def compare(guides: list[tuple[int, str]], lo: datetime, hi: datetime) -> dict:
+    """Listings of each guide (in rank order) and the gap-filled result the player gets."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        per = list(ex.map(lambda g: listings(g[0], g[1], lo, hi), guides))
+    cands = [(rank, p["start"], p["stop"], p) for rank, progs in enumerate(per) for p in progs]
+    accepted, _ = merge_ranked(cands)
+    merged = [{**p, "rank": rank} for rank, _, _, p in accepted]
+    return {"guides": per, "merged": merged}
+
+
 def build(output_channels: list[dict], out_path: Path | None = None) -> dict:
     """Write the merged guide for the channels in the output playlist.
 
@@ -269,20 +382,11 @@ def build(output_channels: list[dict], out_path: Path | None = None) -> dict:
             cands = candidates.pop(ch["tvg_id"], [])
             if not cands:
                 continue
-            cands.sort(key=lambda c: (c[0], c[1]))
-            top = cands[0][0]  # best rank that actually has programmes
-            taken: list[tuple[datetime, datetime]] = []
-            accepted: list[tuple[datetime, bytes]] = []
-            for rank, start, stop, xml in cands:
-                if rank != top and _overlaps(start, stop, taken):
-                    continue
-                bisect.insort(taken, (start, stop))
-                accepted.append((start, xml))
-                filled += rank != top
-            accepted.sort(key=lambda a: a[0])
-            for _, xml in accepted:
+            accepted, top = merge_ranked(cands)
+            for _, _, _, xml in accepted:
                 out.write(xml + b"\n")
             written += len(accepted)
+            filled += sum(1 for a in accepted if a[0] != top)
         out.write(b"</tv>\n")
     tmp.replace(out_path)
     with open(out_path, "rb") as fi, gzip.open(str(out_path) + ".gz.tmp", "wb", compresslevel=6) as fo:
