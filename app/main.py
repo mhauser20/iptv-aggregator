@@ -14,7 +14,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, categories, config, db, epg, jobs, merge, output, probe, public_epg, updates
+from . import __version__, ai, categories, config, db, epg, jobs, merge, output, probe, public_epg, updates
 from .parsers import DEFAULT_UA
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -704,7 +704,11 @@ def search_epg_channels(search: str = "", limit: int = 50):
 
 @app.get("/api/settings")
 def get_settings():
-    return {k: v for k, v in db.get_settings().items() if not k.startswith("_")}
+    out = {k: v for k, v in db.get_settings().items() if not k.startswith("_")}
+    # the AI key is write-only: say whether one is stored, never send it back
+    out["ai_api_key_set"] = bool(out.get("ai_api_key"))
+    out["ai_api_key"] = ""
+    return out
 
 
 @app.put("/api/settings")
@@ -713,9 +717,64 @@ def put_settings(data: dict = Body(...)):
         raise HTTPException(400, "output_mode must be redirect, proxy or direct")
     if data.get("output_token") == "generate":
         data["output_token"] = secrets.token_urlsafe(16)
+    if data.get("ai_provider") not in (None, "", "anthropic", "openai"):
+        raise HTTPException(400, "ai_provider must be empty, anthropic or openai")
+    if "ai_api_key" in data:
+        key = (data.pop("ai_api_key") or "").strip()
+        if key == "clear":
+            data["ai_api_key"] = ""
+        elif key:  # empty keeps the stored key
+            data["ai_api_key"] = key
+    data.pop("ai_api_key_set", None)
+    ai_only = all(k.startswith("ai_") for k in data)
     db.set_settings(data)
+    if ai_only:  # AI settings don't touch the playlist
+        return get_settings()
     jobs.enqueue("rebuild")
     return get_settings()
+
+
+# ---------------------------------------------------------------- AI assistant
+
+def _ai_ready() -> None:
+    if not ai.configured():
+        raise HTTPException(400, "AI assistant is off: choose a provider in Settings → AI assistant")
+
+
+@app.post("/api/ai/test")
+def ai_test():
+    _ai_ready()
+    try:
+        return ai.test_connection()
+    except ai.AIError as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.post("/api/ai/suggest")
+def ai_suggest(data: dict = Body(default={})):
+    """Queue a run that asks the model about every enabled channel."""
+    _ai_ready()
+    instruction = str(data.get("instruction") or "")[:1000]
+    return {"queued": jobs.enqueue("ai_suggest", instruction)}
+
+
+@app.get("/api/ai/suggestions")
+def ai_suggestions(status: str = "pending"):
+    return {"items": ai.list_suggestions(status), "progress": ai.progress,
+            "configured": ai.configured()}
+
+
+@app.post("/api/ai/suggestions/apply")
+def ai_apply(data: dict = Body(...)):
+    res = ai.apply([int(i) for i in data.get("ids", [])])
+    if res["applied"]:
+        jobs.enqueue("rebuild")
+    return res
+
+
+@app.post("/api/ai/suggestions/dismiss")
+def ai_dismiss(data: dict = Body(...)):
+    return {"dismissed": ai.dismiss([int(i) for i in data.get("ids", [])])}
 
 
 # ---------------------------------------------------------------- updates
