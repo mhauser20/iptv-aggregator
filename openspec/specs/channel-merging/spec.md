@@ -46,8 +46,23 @@ Unless the user overrode them, the system SHALL set a channel's name, group and 
 - **THEN** the automatic value returns on the next rebuild
 
 ### Requirement: Manual merge and split
-The system SHALL let the user merge channels (streams and match keys move to the target) and split a stream into its own channel (the stream is pinned there and skips automatic matching until unpinned).
+The system SHALL let the user merge channels (streams and match keys move to the target), split a stream into its own channel, and move a stream to another existing channel. A split or moved stream is pinned to its channel and skips automatic matching until unpinned.
 
 #### Scenario: Split stream stays split
 - **WHEN** the user splits a stream out and sources are refreshed
 - **THEN** the stream remains in its own channel
+
+#### Scenario: Moved stream stays put
+- **WHEN** the user moves a stream to another channel and sources are refreshed
+- **THEN** the stream remains in the channel it was moved to
+
+#### Scenario: Unpinning returns a stream to automatic matching
+- **WHEN** the user unpins a split or moved stream
+- **THEN** the next rebuild places it by automatic matching again
+
+### Requirement: Empty channel cleanup
+The system SHALL let the user delete, in one action, every channel that no longer has any streams, and report how many were deleted.
+
+#### Scenario: Channel whose streams all disappeared
+- **WHEN** a channel's streams have all been removed by source refreshes and the user runs cleanup
+- **THEN** that channel is deleted and channels with streams are untouched
