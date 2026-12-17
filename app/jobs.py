@@ -6,7 +6,7 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 
-from . import db, epg, merge, output, probe, sources
+from . import ai, db, epg, merge, output, probe, sources
 
 log = logging.getLogger(__name__)
 
@@ -91,7 +91,19 @@ def test_channels(channel_ids: tuple[int, ...]) -> None:
     rebuild_outputs()
 
 
+def ai_suggest(instruction: str = "") -> None:
+    _note("asking the AI assistant for channel suggestions")
+    try:
+        res = ai.generate(instruction)
+    except ai.AIError as e:
+        _note(f"AI suggestions failed: {e}")
+        return
+    _note(f"AI suggestions: {res['added']} for {res['channels']} channels"
+          + (f" ({res['skipped']} invalid skipped)" if res["skipped"] else ""))
+
+
 JOBS = {
+    "ai_suggest": ai_suggest,
     "rebuild": rebuild_outputs,
     "refresh_source": refresh_source,
     "refresh_epg": refresh_epg,

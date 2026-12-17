@@ -152,6 +152,26 @@
     </div>
     <table class="grid" id="channels-table"></table>
   </div>
+  <div class="panel" id="ai-panel">
+    <h2>AI suggestions</h2>
+    <p class="hint" id="ai-off" hidden>Set up an AI model in <a class="link" id="ai-goto-settings">Settings → AI assistant</a> (Claude, or a local model with Ollama or LM Studio) to get suggestions here.</p>
+    <div id="ai-on">
+      <p class="hint">The AI looks at your enabled channels' names, groups and stream health (never stream links or logins) and suggests channels to hide, merge, move or rename. Nothing changes until you accept.</p>
+      <div class="toolbar">
+        <input id="ai-instruction" placeholder="Optional: what to focus on, e.g. hide non-English and adult channels" style="flex:1;min-width:280px">
+        <button class="primary" id="ai-run">Ask AI</button>
+        <span id="ai-progress" class="muted"></span>
+      </div>
+      <div class="toolbar">
+        <select id="ai-filter"><option value="">All kinds</option><option value="hide">Hide</option><option value="merge">Merge</option><option value="group">Move to group</option><option value="rename">Rename</option></select>
+        <span id="ai-count" class="muted"></span>
+        <span class="spacer"></span>
+        <button id="ai-accept">Accept checked</button>
+        <button id="ai-dismiss">Dismiss checked</button>
+      </div>
+      <table class="grid" id="ai-table"></table>
+    </div>
+  </div>
 </section>
 
 <!-- EPG -->
@@ -226,6 +246,30 @@
       <p><b>Proxy</b>: video flows through this server, which switches to the next source if one drops. Uses your server's bandwidth.</p>
       <p><b>Direct</b>: the playlist holds the provider links themselves; the player works even if this server is down, but no failover.</p>
     </div>
+  </div>
+  <div class="panel" id="ai-settings">
+    <h2>AI assistant</h2>
+    <p class="hint">Used for the AI suggestions on the Channels tab. Pick Claude (needs an API key from console.anthropic.com) or any OpenAI-compatible server, such as Ollama or LM Studio on your network.</p>
+    <form id="ai-form" class="form">
+      <label>Provider
+        <select name="ai_provider">
+          <option value="">Off</option>
+          <option value="anthropic">Claude (Anthropic API)</option>
+          <option value="openai">Local / OpenAI-compatible (Ollama, LM Studio, OpenAI)</option>
+        </select>
+      </label>
+      <label>Model <input name="ai_model" placeholder="claude-opus-5-5"></label>
+      <label class="span2 ai-url">Server URL <input name="ai_base_url" placeholder="http://192.168.1.20:11434/v1"></label>
+      <label>API key <input name="ai_api_key" type="password" autocomplete="new-password" placeholder="not set"></label>
+      <label>Channels per request <input name="ai_batch_size" type="number" min="20" step="10"></label>
+      <div class="span2">
+        <button type="submit">Save</button>
+        <button type="button" id="ai-test">Test connection</button>
+        <button type="button" id="ai-clear-key" class="danger">Remove key</button>
+        <span id="ai-test-result" class="muted"></span>
+      </div>
+    </form>
+    <div class="hint" id="ai-hint"></div>
   </div>
   <div class="panel" id="updates">
     <h2>Updates</h2>

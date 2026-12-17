@@ -586,6 +586,115 @@ $("#gen-token").onclick = async () => {
   await put("/api/settings", { output_token: "generate" }); loaders.settings(); refreshStatus();
 };
 
+// ------------------------------------------------------------ AI assistant
+const AI_HINTS = {
+  "": "",
+  anthropic: "Model: <code>claude-opus-5-5</code> is the default and most careful; <code>claude-haiku-5-5</code> costs far less per run. Leave Server URL blank.",
+  openai: "Ollama: Server URL <code>http://&lt;host&gt;:11434/v1</code>, model e.g. <code>llama3.1:8b</code> or <code>qwen2.5:14b</code>, no key. LM Studio: <code>http://&lt;host&gt;:1234/v1</code>. OpenAI: <code>https://api.openai.com/v1</code> with a key. Bigger models give better suggestions; lower \"Channels per request\" for small ones.",
+};
+function aiFormUi() {
+  const f = $("#ai-form"), p = f.ai_provider.value;
+  f.ai_model.placeholder = p === "anthropic" ? "claude-opus-5-5" : p === "openai" ? "llama3.1:8b" : "";
+  f.ai_base_url.placeholder = p === "anthropic" ? "blank = api.anthropic.com" : "http://192.168.1.20:11434/v1";
+  $("#ai-hint").innerHTML = AI_HINTS[p] || "";
+}
+async function loadAiSettings() {
+  const s = await api("/api/settings");
+  const f = $("#ai-form");
+  for (const k of ["ai_provider", "ai_model", "ai_base_url", "ai_batch_size"]) f[k].value = s[k] ?? "";
+  f.ai_api_key.value = "";
+  f.ai_api_key.placeholder = s.ai_api_key_set ? "saved (type to replace)" : "not set";
+  $("#ai-clear-key").hidden = !s.ai_api_key_set;
+  aiFormUi();
+}
+$("#ai-form").ai_provider.onchange = aiFormUi;
+$("#ai-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  await put("/api/settings", { ai_provider: f.ai_provider.value, ai_model: f.ai_model.value.trim(),
+    ai_base_url: f.ai_base_url.value.trim(), ai_api_key: f.ai_api_key.value.trim(),
+    ai_batch_size: Number(f.ai_batch_size.value) || 300 });
+  $("#ai-test-result").textContent = "Saved.";
+  $("#ai-test-result").className = "muted";
+  loadAiSettings();
+};
+$("#ai-clear-key").onclick = async () => {
+  if (!confirm("Remove the saved API key?")) return;
+  await put("/api/settings", { ai_api_key: "clear" }); loadAiSettings();
+};
+$("#ai-test").onclick = async () => {
+  const out = $("#ai-test-result");
+  out.textContent = "Testing…"; out.className = "muted";
+  const r = await post("/api/ai/test");
+  out.textContent = r.ok ? `Works: ${r.model} answered.` : r.error;
+  out.className = r.ok ? "pill ok" : "err";
+};
+const _settingsLoaderAi = loaders.settings;
+loaders.settings = async (quiet) => { await _settingsLoaderAi(quiet); if (!quiet) loadAiSettings(); };
+
+const AI_LABEL = { hide: "Hide", merge: "Merge", group: "Move", rename: "Rename" };
+let aiRows = [], aiPoll = null;
+const aiSel = new Set();
+function chName(c) { return c.name == null ? `<span class="err">#${c.id} gone</span>` : `<a class="link" data-open="${c.id}">${esc(c.name)}</a>`; }
+function aiChange(r) {
+  const c = r.channels;
+  if (r.action === "hide") return `${chName(c[0])} <span class="muted">(${esc(c[0].group_title || "no group")})</span>`;
+  if (r.action === "merge") return `${c.slice(1).map(chName).join(", ")} → into ${chName(c[0])}`;
+  if (r.action === "group") return `${chName(c[0])}: <span class="muted">${esc(c[0].group_title || "no group")}</span> → <b>${esc(r.value)}</b>`;
+  return `${chName(c[0])} → <b>${esc(r.value)}</b>`;
+}
+async function loadAi() {
+  const d = await api("/api/ai/suggestions");
+  $("#ai-off").hidden = d.configured; $("#ai-on").hidden = !d.configured;
+  const p = d.progress;
+  $("#ai-progress").innerHTML = p.running ? `Working… batch ${p.done + 1} of ${p.total}, ${p.added} suggestions so far`
+    : p.error ? `<span class="err">${esc(p.error)}</span>` : "";
+  $("#ai-run").disabled = p.running;
+  if (p.running && !aiPoll) aiPoll = setInterval(loadAi, 3000);
+  if (!p.running && aiPoll) { clearInterval(aiPoll); aiPoll = null; }
+  aiRows = d.items;
+  const kind = $("#ai-filter").value;
+  const rows = aiRows.filter((r) => !kind || r.action === kind);
+  for (const id of [...aiSel]) if (!aiRows.some((r) => r.id === id)) aiSel.delete(id);
+  $("#ai-count").textContent = `${rows.length} of ${aiRows.length} suggestions`;
+  $("#ai-table").innerHTML = rows.length ? `<tr><th><input type="checkbox" id="ai-all"></th><th>Action</th><th>Change</th><th>Why</th><th></th></tr>` +
+    rows.map((r) => `<tr data-id="${r.id}">
+      <td><input type="checkbox" class="ai-sel" data-id="${r.id}" ${aiSel.has(r.id) ? "checked" : ""}></td>
+      <td><span class="pill ${r.action === "hide" ? "dead" : r.action === "merge" ? "ok" : "warn"}">${AI_LABEL[r.action]}</span></td>
+      <td>${aiChange(r)}</td><td class="muted">${esc(r.reason)}</td>
+      <td style="white-space:nowrap"><button class="small" data-ai-accept="${r.id}">Accept</button> <button class="small" title="Dismiss" data-ai-dismiss="${r.id}">✕</button></td></tr>`).join("")
+    : `<tr><td class="muted">No suggestions waiting. Press "Ask AI" to get some.</td></tr>`;
+}
+$("#ai-goto-settings").onclick = () => { showTab("settings"); $("#ai-settings").scrollIntoView(); };
+$("#ai-filter").onchange = loadAi;
+$("#ai-run").onclick = async () => {
+  const r = await post("/api/ai/suggest", { instruction: $("#ai-instruction").value });
+  if (!r.queued) alert("Already running.");
+  refreshStatus(); setTimeout(loadAi, 800);
+  if (!aiPoll) aiPoll = setInterval(loadAi, 3000);
+};
+async function aiDo(kind, ids) {
+  if (!ids.length) return alert("Check one or more suggestions first.");
+  const r = await post(`/api/ai/suggestions/${kind}`, { ids });
+  if (kind === "apply" && r.stale) alert(`${r.applied} applied. ${r.stale} skipped because their channels changed since.`);
+  ids.forEach((i) => aiSel.delete(i));
+  await loadAi(); if (kind === "apply") loaders.channels(true);
+}
+$("#ai-accept").onclick = () => aiDo("apply", [...aiSel]);
+$("#ai-dismiss").onclick = () => aiDo("dismiss", [...aiSel]);
+$("#ai-table").onclick = (e) => {
+  const o = e.target.closest("[data-open]"); if (o) return openChannel(+o.dataset.open);
+  const a = e.target.closest("[data-ai-accept]"); if (a) return aiDo("apply", [+a.dataset.aiAccept]);
+  const d = e.target.closest("[data-ai-dismiss]"); if (d) return aiDo("dismiss", [+d.dataset.aiDismiss]);
+};
+$("#ai-table").onchange = (e) => {
+  const t = e.target;
+  if (t.id === "ai-all") { $$("#ai-table .ai-sel").forEach((cb) => { cb.checked = t.checked; aiSel[t.checked ? "add" : "delete"](+cb.dataset.id); }); return; }
+  if (t.classList.contains("ai-sel")) aiSel[t.checked ? "add" : "delete"](+t.dataset.id);
+};
+const _channelsLoaderAi = loaders.channels;
+loaders.channels = async (quiet) => { await _channelsLoaderAi(quiet); if (!quiet) loadAi().catch(() => {}); };
+
 // ------------------------------------------------------------ updates
 let updPolling = null, updStartCommit = null;
 const short = (c) => (c || "").slice(0, 7);

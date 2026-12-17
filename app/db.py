@@ -147,6 +147,17 @@ CREATE TABLE IF NOT EXISTS category_rules (
     target_group TEXT DEFAULT ''
 );
 
+-- AI assistant suggestions waiting for review (or kept as history)
+CREATE TABLE IF NOT EXISTS ai_suggestions (
+    id INTEGER PRIMARY KEY,
+    action TEXT NOT NULL CHECK (action IN ('hide', 'merge', 'group', 'rename')),
+    channel_ids TEXT NOT NULL,  -- JSON list; merge target first
+    value TEXT DEFAULT '',
+    reason TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending | applied | dismissed | stale
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
 -- user's order of output groups in the playlist
 CREATE TABLE IF NOT EXISTS group_order (
     name TEXT PRIMARY KEY,
@@ -174,6 +185,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "number_start": 1,
     # look on GitHub for a newer version when the web UI opens (cached for an hour)
     "update_check": True,
+    # AI assistant: "" (off) | anthropic | openai (any OpenAI-compatible server, e.g. Ollama)
+    "ai_provider": "",
+    "ai_base_url": "",
+    "ai_model": "",
+    # never returned by the settings API; see main.get_settings
+    "ai_api_key": "",
+    "ai_batch_size": 300,
 }
 
 
