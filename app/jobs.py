@@ -73,6 +73,24 @@ def test_channel(channel_id: int) -> None:
     _note(f"tested channel {channel_id}: {len(ids)} streams")
 
 
+def channel_stream_ids(channel_ids) -> list[int]:
+    """Active streams of the given channels, least recently checked first."""
+    if not channel_ids:
+        return []
+    marks = ",".join("?" * len(channel_ids))
+    return [r["id"] for r in db.q(
+        f"SELECT id FROM streams WHERE active=1 AND channel_id IN ({marks}) "
+        "ORDER BY checked_at IS NOT NULL, checked_at, source_id", list(channel_ids))]
+
+
+def test_channels(channel_ids: tuple[int, ...]) -> None:
+    ids = channel_stream_ids(channel_ids)
+    _note(f"testing {len(ids)} streams of {len(channel_ids)} selected channels")
+    res = probe.test_streams(ids)
+    _note(f"selected channels tested: {res['ok']} ok, {res['dead']} dead")
+    rebuild_outputs()
+
+
 JOBS = {
     "rebuild": rebuild_outputs,
     "refresh_source": refresh_source,
@@ -80,6 +98,7 @@ JOBS = {
     "refresh_all": refresh_all,
     "test_streams": test_streams,
     "test_channel": test_channel,
+    "test_channels": test_channels,
 }
 
 

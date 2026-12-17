@@ -262,6 +262,15 @@ $("#channels-table").onchange = async (e) => {
 async function bulk(body) { await post("/api/channels/bulk", { ids: [...chState.selected], ...body }); chState.selected.clear(); loaders.channels(); }
 $("#ch-enable").onclick = () => bulk({ enabled: true });
 $("#ch-disable").onclick = () => bulk({ enabled: false });
+$("#ch-test-sel").onclick = async () => {
+  const ids = [...chState.selected];
+  if (!ids.length) return alert("Select one or more channels to test.");
+  const r = await post("/api/channels/test", { ids });
+  const b = $("#ch-test-sel");
+  b.textContent = r.queued ? `Testing ${r.streams} streams…` : "Already queued";
+  setTimeout(() => (b.textContent = "Test selected"), 3000);
+  refreshStatus();
+};
 $("#ch-setgroup").onclick = () => { const g = prompt("Group name for selected channels:"); if (g) bulk({ group_title: g }); };
 $("#ch-merge").onclick = async () => {
   const ids = [...chState.selected];
