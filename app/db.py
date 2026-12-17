@@ -115,6 +115,17 @@ CREATE TABLE IF NOT EXISTS epg_channels (
     PRIMARY KEY (epg_source_id, xml_id)
 );
 
+CREATE TABLE IF NOT EXISTS name_filters (
+    id INTEGER PRIMARY KEY,
+    pattern TEXT NOT NULL,
+    enabled INTEGER DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 -- map provider categories to output groups; first match by position wins
 CREATE TABLE IF NOT EXISTS category_rules (
     id INTEGER PRIMARY KEY,
@@ -130,17 +141,6 @@ CREATE TABLE IF NOT EXISTS category_rules (
 CREATE TABLE IF NOT EXISTS group_order (
     name TEXT PRIMARY KEY,
     position INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS name_filters (
-    id INTEGER PRIMARY KEY,
-    pattern TEXT NOT NULL,
-    enabled INTEGER DEFAULT 1
-);
-
-CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
 );
 """
 
