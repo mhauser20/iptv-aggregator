@@ -162,6 +162,22 @@
     <table class="grid" id="epg-table"></table>
   </div>
   <div class="panel">
+    <h2>Public guides</h2>
+    <p class="hint">Free XMLTV guides you can add in one click. Tick the ones you want and press Add. They refresh on their own like any other guide source.</p>
+    <div class="toolbar">
+      <select id="pub-catalog"></select>
+      <input id="pub-filter" placeholder="Filter…" style="min-width:220px">
+      <button class="small" id="pub-reload" title="Fetch the list again from the site">Reload list</button>
+      <span class="spacer"></span>
+      <label class="muted">Priority <input id="pub-priority" type="number" value="0" style="width:64px"></label>
+      <label class="muted">Refresh (h) <input id="pub-hours" type="number" value="24" style="width:64px"></label>
+      <button class="primary" id="pub-add" disabled>Add selected</button>
+    </div>
+    <p class="hint" id="pub-note"></p>
+    <p class="hint warn" id="pub-error" hidden></p>
+    <div class="pub-list" id="pub-list"></div>
+  </div>
+  <div class="panel">
     <h2>Add guide source</h2>
     <form id="epg-form" class="form">
       <label>Name <input name="name" required></label>

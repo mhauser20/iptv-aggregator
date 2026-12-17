@@ -14,7 +14,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, categories, config, db, epg, jobs, merge, output, probe, updates
+from . import __version__, categories, config, db, epg, jobs, merge, output, probe, public_epg, updates
 from .parsers import DEFAULT_UA
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -635,6 +635,48 @@ def refresh_epg(eid: int):
     jobs.enqueue("refresh_epg", eid)
     jobs.enqueue("rebuild")
     return {"queued": True}
+
+
+@app.get("/api/public-epg")
+def list_public_catalogs():
+    return [{"key": k, "title": c["title"], "homepage": c["homepage"], "note": c["note"],
+             "refresh_hours": c["refresh_hours"]} for k, c in public_epg.CATALOGS.items()]
+
+
+@app.get("/api/public-epg/{catalog}")
+def public_catalog(catalog: str, refresh: bool = False):
+    if catalog not in public_epg.CATALOGS:
+        raise HTTPException(404, "unknown catalog")
+    entries, error = public_epg.catalog(catalog, refresh)
+    have = {r["url"] for r in db.q("SELECT url FROM epg_sources")}
+    return {"entries": [{**e, "added": e["url"] in have} for e in entries], "error": error}
+
+
+@app.post("/api/public-epg/{catalog}")
+def add_public_guides(catalog: str, data: dict = Body(...)):
+    """{"ids": [...], "priority": 0, "refresh_hours": 24} -> adds each guide not already added."""
+    if catalog not in public_epg.CATALOGS:
+        raise HTTPException(404, "unknown catalog")
+    cat = public_epg.CATALOGS[catalog]
+    wanted = {str(i) for i in data.get("ids") or []}
+    entries, _ = public_epg.catalog(catalog)
+    priority = int(data.get("priority") or 0)
+    hours = float(data.get("refresh_hours") or cat["refresh_hours"])
+    added = []
+    with db.transaction() as conn:
+        have = {r["url"] for r in conn.execute("SELECT url FROM epg_sources")}
+        for e in entries:
+            if e["id"] in wanted and e["url"] not in have:
+                cur = conn.execute(
+                    "INSERT INTO epg_sources(name, url, priority, refresh_hours) VALUES(?,?,?,?)",
+                    (f"{cat['title']}: {e['name']}", e["url"], priority, hours))
+                added.append(cur.lastrowid)
+                have.add(e["url"])
+    for eid in added:
+        jobs.enqueue("refresh_epg", eid)
+    if added:
+        jobs.enqueue("rebuild")
+    return {"added": len(added), "ids": added}
 
 
 @app.get("/api/epg-channels")
