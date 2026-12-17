@@ -47,6 +47,15 @@ async def auth(request: Request, call_next):
         return await call_next(request)
     if path == "/healthz":
         return await call_next(request)
+    if path == "/" or path.startswith("/static/"):
+        # always revalidate the UI files, so a new version shows without a hard refresh
+        resp = await _check_admin(request, call_next)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+    return await _check_admin(request, call_next)
+
+
+async def _check_admin(request: Request, call_next):
     if config.ADMIN_PASSWORD:
         ok = False
         h = request.headers.get("authorization", "")

@@ -27,6 +27,8 @@ UPDATER_UNIT = Path(os.environ.get("UPDATER_UNIT", "/etc/systemd/system/iptv-agg
 DOCKER_MARKER = Path("/.dockerenv")
 GITHUB_API = os.environ.get("GITHUB_API", "https://api.github.com")
 DEFAULT_REPO = "mhauser20/iptv-aggregator"
+# updates always follow this branch, whatever branch the install was cloned from
+UPDATE_BRANCH = os.environ.get("UPDATE_BRANCH", "") or "main"
 CACHE_SECONDS = 3600
 # a request the root updater hasn't picked up within this time is reported as stuck
 STALE_REQUEST_SECONDS = 120
@@ -64,7 +66,7 @@ def _repo_slug(url: str) -> str:
 def local() -> dict[str, Any]:
     """What is running and how this install can be updated."""
     info: dict[str, Any] = {"version": __version__, "commit": "", "branch": "", "repo": DEFAULT_REPO,
-                            "committed": ""}
+                            "committed": "", "update_branch": UPDATE_BRANCH}
     if (APP_DIR / ".git").exists():
         try:
             info["commit"] = _git("rev-parse", "HEAD")
@@ -95,7 +97,7 @@ def check(force: bool = False) -> dict[str, Any]:
     if not loc["commit"]:
         return {"checked": None, "error": "This install isn't a git checkout, so its version can't be compared.",
                 "available": False, "behind": 0, "commits": []}
-    branch = loc["branch"] or "main"
+    branch = UPDATE_BRANCH
     key = (loc["commit"], loc["repo"], branch)
     if not force and _cache["key"] == key and time.time() - _cache["at"] < CACHE_SECONDS:
         return _cache["result"]
@@ -120,7 +122,8 @@ def check(force: bool = False) -> dict[str, Any]:
             behind = int(data.get("ahead_by", 0))
             commits = data.get("commits") or []
             result.update(
-                available=behind > 0,
+                # on another branch (e.g. installed from a feature branch) moving to main is an update too
+                available=behind > 0 or (loc["branch"] != branch and data.get("status") != "identical"),
                 behind=behind,
                 latest=(commits[-1]["sha"] if commits else loc["commit"]),
                 commits=[{"sha": c["sha"][:7],
@@ -136,7 +139,7 @@ def check(force: bool = False) -> dict[str, Any]:
 
 def cached_check() -> dict[str, Any] | None:
     loc = local()
-    key = (loc["commit"], loc["repo"], loc["branch"] or "main")
+    key = (loc["commit"], loc["repo"], UPDATE_BRANCH)
     if _cache["key"] == key and time.time() - _cache["at"] < CACHE_SECONDS:
         return _cache["result"]
     return None

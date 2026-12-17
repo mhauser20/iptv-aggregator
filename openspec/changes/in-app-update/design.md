@@ -14,7 +14,7 @@ The LXC install keeps code in `/opt/iptv-aggregator` (a git clone, owned by root
 **Non-Goals:**
 - Updating Docker installs from the UI (the container can't replace its own image).
 - Rolling back from the UI. A failed `git pull --ff-only` leaves the old code in place; the log says why.
-- Release tags or channels. Updates follow the installed branch (normally `main`).
+- Release tags or channels.
 
 ## Decisions
 
@@ -29,6 +29,10 @@ The LXC install keeps code in `/opt/iptv-aggregator` (a git clone, owned by root
 **5. Updater availability.** The button is offered when the code is a git checkout and `/etc/systemd/system/iptv-aggregator-update.path` exists. Without the unit on a git checkout, the UI shows the one-time console command. In Docker (`/.dockerenv`) it shows Docker instructions.
 
 **6. Setting `update_check`** (default on) controls the automatic check on page load. Stored in SQLite like every other option and covered by the restart test.
+
+**7. Updates follow `main`, not the checked-out branch.** The first LXC was cloned from `feat/initial-app` while PR 1 was open, so pulling its own branch never reached main. The check compares against `UPDATE_BRANCH` (default `main`, settable in `/etc/iptv-aggregator.env`), and `self-update.sh` switches the checkout to that branch when it differs. The UI says when the install is on another branch.
+
+**8. UI files are revalidated.** `/` and `/static/*` are served with `Cache-Control: no-cache`, so a browser shows the new UI after an update without a hard refresh.
 
 ## Risks / Trade-offs
 

@@ -7,7 +7,14 @@ The system SHALL show the running version (app version and git commit) in the we
 
 #### Scenario: Settings page
 - **WHEN** the user opens Settings
-- **THEN** the Updates panel shows the version, the short commit and the branch
+- **THEN** the top of the Settings page and the header show the version and short commit, and the Settings page shows the branch
+
+### Requirement: Updates follow main
+The system SHALL compare with and update to the `main` branch (or `UPDATE_BRANCH` when set), whatever branch the install was cloned from.
+
+#### Scenario: Installed from a feature branch
+- **WHEN** the install is on another branch and main has newer code
+- **THEN** an update is shown as available, the panel says the install is on another branch, and updating switches the checkout to main
 
 ### Requirement: Check for updates
 The system SHALL compare the running commit with the latest commit of the installed branch on GitHub and report how many commits are newer, with their messages. Automatic checks SHALL be cached for at least an hour and SHALL be turned off by the `update_check` setting; a manual check SHALL always ask GitHub.
