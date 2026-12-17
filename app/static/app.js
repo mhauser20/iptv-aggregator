@@ -590,7 +590,7 @@ $("#gen-token").onclick = async () => {
 const AI_HINTS = {
   "": "",
   anthropic: "Model: <code>claude-opus-5-5</code> is the default and most careful; <code>claude-haiku-5-5</code> costs far less per run. Leave Server URL blank.",
-  openai: "Ollama: Server URL <code>http://&lt;host&gt;:11434/v1</code>, model e.g. <code>llama3.1:8b</code> or <code>qwen2.5:14b</code>, no key. LM Studio: <code>http://&lt;host&gt;:1234/v1</code>. OpenAI: <code>https://api.openai.com/v1</code> with a key. Bigger models give better suggestions; lower \"Channels per request\" for small ones.",
+  openai: "Ollama: Server URL <code>http://&lt;host&gt;:11434/v1</code>, model e.g. <code>llama3.1:8b</code> or <code>qwen2.5:14b</code>, no key. LM Studio: <code>http://&lt;host&gt;:1234/v1</code>. OpenAI: <code>https://api.openai.com/v1</code> with a key. Bigger models give better suggestions. Requests are sized to the model's context window: leave \"Model context size\" at 0 and it is learned from the first \"too long\" error. Ollama's default window is small (often 4096); for better results start Ollama with <code>OLLAMA_CONTEXT_LENGTH=16384</code> and set the same number here.",
 };
 function aiFormUi() {
   const f = $("#ai-form"), p = f.ai_provider.value;
@@ -601,7 +601,7 @@ function aiFormUi() {
 async function loadAiSettings() {
   const s = await api("/api/settings");
   const f = $("#ai-form");
-  for (const k of ["ai_provider", "ai_model", "ai_base_url", "ai_batch_size"]) f[k].value = s[k] ?? "";
+  for (const k of ["ai_provider", "ai_model", "ai_base_url", "ai_batch_size", "ai_context_tokens"]) f[k].value = s[k] ?? "";
   f.ai_api_key.value = "";
   f.ai_api_key.placeholder = s.ai_api_key_set ? "saved (type to replace)" : "not set";
   $("#ai-clear-key").hidden = !s.ai_api_key_set;
@@ -613,7 +613,7 @@ $("#ai-form").onsubmit = async (e) => {
   const f = e.target;
   await put("/api/settings", { ai_provider: f.ai_provider.value, ai_model: f.ai_model.value.trim(),
     ai_base_url: f.ai_base_url.value.trim(), ai_api_key: f.ai_api_key.value.trim(),
-    ai_batch_size: Number(f.ai_batch_size.value) || 300 });
+    ai_batch_size: Number(f.ai_batch_size.value) || 300, ai_context_tokens: Number(f.ai_context_tokens.value) || 0 });
   $("#ai-test-result").textContent = "Saved.";
   $("#ai-test-result").className = "muted";
   loadAiSettings();
@@ -626,7 +626,7 @@ $("#ai-test").onclick = async () => {
   const out = $("#ai-test-result");
   out.textContent = "Testing…"; out.className = "muted";
   const r = await post("/api/ai/test");
-  out.textContent = r.ok ? `Works: ${r.model} answered.` : r.error;
+  out.textContent = r.ok ? `Works: ${r.model} answered.${r.context_tokens ? ` Context: ${r.context_tokens} tokens.` : ""}` : r.error;
   out.className = r.ok ? "pill ok" : "err";
 };
 const _settingsLoaderAi = loaders.settings;

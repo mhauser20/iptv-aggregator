@@ -208,6 +208,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # never returned by the settings API; see main.get_settings
     "ai_api_key": "",
     "ai_batch_size": 300,
+    # model context window in tokens; 0 = unknown/large. Learned from "too long" errors.
+    "ai_context_tokens": 0,
     # most channels one AI chat reply may change
     "ai_chat_max_changes": 500,
 }

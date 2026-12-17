@@ -155,7 +155,7 @@ def run_tool(t: _Turn, name: str, args: dict) -> Any:
             r["enabled"] = bool(r["enabled"])
         if args.get("health") in ("ok", "dead", "untested"):
             rows = [r for r in rows if r["health"] == args["health"]]
-        limit = max(1, min(int(args.get("limit") or 100), 200))
+        limit = max(1, min(int(args.get("limit") or 100), _row_cap()))
         return {"total": len(rows), "shown": min(len(rows), limit), "channels": rows[:limit]}
     if name == "list_groups":
         return db.q("""SELECT group_title AS name, COUNT(*) AS channels, SUM(enabled) AS enabled FROM channels c
@@ -214,6 +214,36 @@ def run_tool(t: _Turn, name: str, args: dict) -> Any:
     raise ValueError(f"unknown tool {name}")
 
 
+def _row_cap() -> int:
+    """Most search rows per tool result: ~35 tokens a row, leaving room for tools and history."""
+    ctx = ai.context_tokens()
+    return 200 if not ctx else max(10, min(200, (ctx - _fixed_tokens() - ai.output_tokens(4096)) // 2 // 35))
+
+
+def _fixed_tokens() -> int:
+    return ai.est_tokens(SYSTEM) + ai.est_tokens(json.dumps(TOOLS)) + 100
+
+
+def _is_user_text(m: dict) -> bool:
+    return m.get("role") == "user" and isinstance(m.get("content"), str)
+
+
+def _fit(prior: list, cur: list) -> list:
+    """Messages to send: the current exchange plus as much earlier conversation as fits the
+    known context window. Earlier turns are dropped whole, oldest first."""
+    ctx = ai.context_tokens()
+    if not ctx:
+        return prior + cur
+    budget = ctx - _fixed_tokens() - ai.output_tokens(4096)
+    need = ai.est_tokens(json.dumps(cur, default=str))
+    start = 0
+    while start < len(prior) and need + ai.est_tokens(json.dumps(prior[start:], default=str)) > budget:
+        start += 1
+        while start < len(prior) and not _is_user_text(prior[start]):
+            start += 1
+    return prior[start:] + cur
+
+
 def _call(t: _Turn, name: str, args: Any) -> tuple[str, bool]:
     try:
         if isinstance(args, str):
@@ -257,11 +287,16 @@ def _openai_round(messages: list, model: str, key: str) -> tuple[dict, list[tupl
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     body = {"model": model, "messages": [{"role": "system", "content": SYSTEM}, *messages],
             "tools": _openai_tools(), "temperature": 0}
+    if ai.context_tokens():
+        body["max_tokens"] = ai.output_tokens(4096)
     try:
         r = httpx.post(f"{base}/chat/completions", json=body, headers=headers, timeout=600)
     except httpx.HTTPError as e:
         raise ai.AIError(f"can't reach {base}: {e}") from e
     if r.status_code >= 400:
+        ctx = ai.context_limit_from_error(r.text) if r.status_code in (400, 413, 422, 500) else None
+        if ctx is not None:
+            raise ai.ContextTooSmall(f"{base} answered {r.status_code}: {r.text[:300]}", ctx)
         raise ai.AIError(f"{base} answered {r.status_code}: {r.text[:300]}")
     try:
         msg = r.json()["choices"][0]["message"]
@@ -290,34 +325,48 @@ def send(message: str) -> dict:
     chat = _load()
     if chat["provider"] != provider:
         chat = {"provider": provider, "messages": [], "display": []}
-    msgs = chat["messages"]
-    start = len(msgs)
-    msgs.append({"role": "user", "content": message})
+    prior = chat["messages"]
+    cur: list = [{"role": "user", "content": message}]
     turn = (db.one("SELECT MAX(turn) AS t FROM ai_changes")["t"] or 0) + 1
     t = _Turn(turn)
-    text, error = "", None
+    text, error, shrinks = "", None, 0
     try:
-        for _ in range(MAX_ROUNDS):
-            if provider == "anthropic":
-                reply, calls, text = _claude_round(msgs, model, key)
-            else:
-                reply, calls, text = _openai_round(msgs, model, key)
-            msgs.append(reply)
+        rounds = 0
+        while rounds < MAX_ROUNDS:
+            send_msgs = _fit(prior, cur)
+            try:
+                if provider == "anthropic":
+                    reply, calls, text = _claude_round(send_msgs, model, key)
+                else:
+                    reply, calls, text = _openai_round(send_msgs, model, key)
+            except ai.ContextTooSmall as e:
+                # learn the window and retry with less history; give up if nothing changes
+                before = ai.context_tokens()
+                if ai.learn_context(e.ctx) == before or shrinks >= 3:
+                    raise ai.AIError(
+                        f"this request doesn't fit the model's context window ({ai.context_tokens()} tokens). "
+                        "Start a new chat, ask about fewer channels, or give the model a bigger context "
+                        "(Ollama: OLLAMA_CONTEXT_LENGTH=8192 or more).") from e
+                shrinks += 1
+                continue
+            rounds += 1
+            cur.append(reply)
             if not calls:
                 break
             results = [(cid, *_call(t, name, args)) for cid, name, args in calls]
             if provider == "anthropic":
-                msgs.append({"role": "user", "content": [
+                cur.append({"role": "user", "content": [
                     {"type": "tool_result", "tool_use_id": cid, "content": out, "is_error": err}
                     for cid, out, err in results]})
             else:
-                msgs.extend({"role": "tool", "tool_call_id": cid, "content": out} for cid, out, _ in results)
+                cur.extend({"role": "tool", "tool_call_id": cid, "content": out} for cid, out, _ in results)
         else:
             text = (text + "\n\n" if text else "") + "(Stopped after too many steps. Ask me to continue.)"
     except ai.AIError as e:
         # drop the unfinished exchange so the next message starts clean; changes made stay undoable
-        del msgs[start:]
+        cur = []
         error = str(e)
+    msgs = prior + cur
     chat["display"].append({"role": "user", "text": message})
     chat["display"].append({"role": "assistant", "text": text.strip() if not error else "",
                             "error": error, "changes": t.log, "turn": turn if t.changed else None})

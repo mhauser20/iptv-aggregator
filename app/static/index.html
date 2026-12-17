@@ -272,7 +272,8 @@
       <label>Model <input name="ai_model" placeholder="claude-opus-5-5"></label>
       <label class="span2 ai-url">Server URL <input name="ai_base_url" placeholder="http://192.168.1.20:11434/v1"></label>
       <label>API key <input name="ai_api_key" type="password" autocomplete="new-password" placeholder="not set"></label>
-      <label>Channels per request <input name="ai_batch_size" type="number" min="20" step="10"></label>
+      <label>Channels per request <input name="ai_batch_size" type="number" min="5" step="5"></label>
+      <label title="0 = not known. Filled in by itself when the model says a request is too long.">Model context size (tokens) <input name="ai_context_tokens" type="number" min="0" step="1024" placeholder="0 = learn automatically"></label>
       <div class="span2">
         <button type="submit">Save</button>
         <button type="button" id="ai-test">Test connection</button>
