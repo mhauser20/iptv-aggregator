@@ -11,7 +11,7 @@ player that reads M3U + XMLTV works.
 | | |
 |---|---|
 | **Sources** | Xtream Codes accounts (live channels via `player_api.php`), M3U links, uploaded M3U files. VOD and series entries are skipped. |
-| **Merging** | `US: CNN HD`, `\|US\| CNN FHD` and `CNN (1080p)` become one channel **CNN** with three streams. Matching ignores country tags and quality words, and can also join streams that share a `tvg-id`. `+1`, `East`/`West` and similar stay separate. |
+| **Merging** | `US: CNN HD`, `\|US\| CNN FHD` and `CNN (1080p)` become one channel **CNN** with three streams. Matching ignores country tags and quality words, and can also join streams that share a `tvg-id`. Channels matched to the same guide channel (by `tvg-id`, an exact guide name, or your own guide choice) are merged too; turn this off with **Settings → Merge channels that match the same guide channel** (`merge_by_epg`). Loose guide-name matches never merge. `+1`, `East`/`West` and similar stay separate. A guide merge stays until you split a stream out, and a split stream is never merged back automatically. |
 | **Filtering** | Turn whole categories on/off per source, add regex name filters (e.g. `24/7`), switch single channels off. |
 | **Stream tests** | `ffprobe` checks each stream on a schedule and records status, width × height, fps, codecs and bitrate. Each source has a **max connections** limit so tests never exceed what your provider allows. |
 | **Best stream** | For each channel, streams are ranked: your *Prefer* pick → working → fewest recent failures → highest resolution → highest fps → source priority. |

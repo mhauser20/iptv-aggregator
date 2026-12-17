@@ -321,12 +321,12 @@ def update_channel(cid: int, data: dict = Body(...)):
         params.append(1 if data["enabled"] else 0)
     if "epg_channel_id" in data:
         if data["epg_channel_id"]:
-            sets += ["epg_source_id=?", "epg_channel_id=?", "epg_manual=1"]
+            sets += ["epg_source_id=?", "epg_channel_id=?", "epg_manual=1", "epg_match=NULL"]
             params += [int(data["epg_source_id"]), data["epg_channel_id"]]
         elif data.get("epg_auto"):
             sets.append("epg_manual=0")
         else:  # explicitly no guide
-            sets += ["epg_source_id=NULL", "epg_channel_id=NULL", "epg_manual=1"]
+            sets += ["epg_source_id=NULL", "epg_channel_id=NULL", "epg_manual=1", "epg_match=NULL"]
     if sets:
         db.run(f"UPDATE channels SET {','.join(sets)} WHERE id=?", [*params, cid])
     jobs.enqueue("rebuild")

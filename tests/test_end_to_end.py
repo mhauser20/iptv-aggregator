@@ -49,6 +49,8 @@ def test_full_pipeline(server):
         assert ch["Fox News"]["stream_count"] == 2
         assert ch["CNN"]["epg_channel_id"] in ("cnn.us", "CNN.us")
         assert ch["Fox News"]["epg_channel_id"] == "FoxNews.us"  # matched by display name
+        assert ch["CNN"]["epg_match"] == "tvg" and ch["Fox News"]["epg_match"] == "loose"
+        assert client.get("/api/settings").json()["merge_by_epg"] is True
         assert "XXX Channel" not in ch
 
         # stream tests: resolution / fps, dead stream detected

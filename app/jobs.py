@@ -25,11 +25,12 @@ def rebuild_outputs() -> dict:
     """Merge channels, match EPG and write the guide file. Cheap enough to run often."""
     r = merge.rebuild_channels()
     m = epg.auto_match()
+    g = merge.merge_by_guide()
     chans = output.output_channels()
     b = epg.build(chans)
-    _note(f"channels {r['channels']} (new {r['created']}), EPG matched {m['matched']}, "
+    _note(f"channels {r['channels']} (new {r['created']}, merged by guide {g['merged']}), EPG matched {m['matched']}, "
           f"guide {b['programmes']} programmes")
-    return {"merge": r, "epg_match": m, "epg": b}
+    return {"merge": r, "epg_match": m, "guide_merge": g, "epg": b}
 
 
 def refresh_source(source_id: int) -> dict:

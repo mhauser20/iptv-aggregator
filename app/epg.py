@@ -128,6 +128,7 @@ def auto_match() -> dict:
     matched = 0
     for ch in db.q("SELECT id, name FROM channels WHERE epg_manual=0"):
         best = None
+        how = None
         cands = []
         for s in streams_by_channel.get(ch["id"], []):
             t = normalize_tvg_id(s["tvg_id"])
@@ -135,7 +136,7 @@ def auto_match() -> dict:
                 # prefer the guide that came with the same provider as the tvg-id
                 cands.append((0 if origin.get(it[0]) == s["source_id"] else 1, order[it[0]], it))
         if cands:
-            best = min(cands)[2]
+            best, how = min(cands)[2], "tvg"
         else:
             raw = [ch["name"]] + [s["name"] for s in streams_by_channel.get(ch["id"], [])]
             for index_, loose in ((by_name, False), (by_loose, True)):
@@ -145,12 +146,14 @@ def auto_match() -> dict:
                         if best is None or order[it[0]] < order[best[0]]:
                             best = it
                 if best:
+                    how = "loose" if loose else "name"
                     break
         if best:
             matched += 1
-        updates.append((best[0] if best else None, best[1] if best else None, ch["id"]))
+        updates.append((best[0] if best else None, best[1] if best else None, how, ch["id"]))
     with db.transaction() as conn:
-        conn.executemany("UPDATE channels SET epg_source_id=?, epg_channel_id=? WHERE id=?", updates)
+        conn.executemany("UPDATE channels SET epg_source_id=?, epg_channel_id=?, epg_match=? WHERE id=?",
+                         updates)
     return {"matched": matched, "channels": len(updates)}
 
 

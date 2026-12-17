@@ -1,7 +1,8 @@
 """Group streams from every source into merged channels.
 
 Streams are the same channel when their normalized names match, or (optionally)
-when they carry the same tvg-id. A stream the user moved by hand is pinned to its
+when they carry the same tvg-id. After guide matching, channels matched to the
+same guide channel can also be merged (merge_by_guide). A stream the user moved by hand is pinned to its
 channel and skips matching. Channels keep their id across rebuilds through the
 channel_keys table, so renames, numbers and EPG choices stick.
 """
@@ -168,6 +169,58 @@ def merge_channels(target_id: int, source_ids: list[int]) -> None:
                          (target_id, sid))
             conn.execute("UPDATE streams SET channel_id=? WHERE channel_id=?", (target_id, sid))
             conn.execute("DELETE FROM channels WHERE id=?", (sid,))
+
+
+_FEED_WORDS = {"east", "west", "pacific", "mountain", "central"}
+_TIMESHIFT_RE = re.compile(r"(?:\+|\bplus\s*)(\d+)\b", re.I)
+
+
+def _feed_variant(name: str) -> tuple:
+    """Timeshift (+1) and regional feed words that make a channel a different
+    feed of the same guide channel."""
+    n = (name or "").lower()
+    shift = tuple(sorted(set(_TIMESHIFT_RE.findall(n))))
+    feeds = tuple(sorted(_FEED_WORDS & set(re.split(r"[^a-z]+", n))))
+    return shift, feeds
+
+
+def merge_by_guide() -> dict:
+    """Merge channels whose guide match is the same guide channel.
+
+    Only confident matches count (tvg-id, exact name, or chosen by hand); loose
+    name matches never merge. Different feeds (+1, East/West) stay apart, and a
+    channel the user built by hand (all streams pinned) is left alone. Uses
+    merge_channels, so match keys move and the merge holds across rebuilds.
+    """
+    if not db.setting("merge_by_epg"):
+        return {"merged": 0}
+    rows = db.q(
+        """SELECT c.id, c.name, c.auto_name, c.enabled, c.name_override, c.epg_manual,
+                  c.epg_source_id, c.epg_channel_id,
+                  COUNT(s.id) AS streams, COUNT(s.pinned_channel_id) AS pinned
+           FROM channels c JOIN streams s ON s.channel_id = c.id
+           WHERE c.epg_source_id IS NOT NULL AND c.epg_channel_id IS NOT NULL
+             AND (c.epg_manual = 1 OR c.epg_match IN ('tvg', 'name'))
+           GROUP BY c.id"""
+    )
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in rows:
+        if r["pinned"] == r["streams"]:
+            continue  # hand-built by the user
+        variant = _feed_variant(r["auto_name"] or r["name"])
+        groups[(r["epg_source_id"], r["epg_channel_id"].strip().lower(), variant)].append(r)
+
+    merged = 0
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        target = min(members, key=lambda c: (-c["enabled"], -max(c["name_override"], c["epg_manual"]), c["id"]))
+        others = [c["id"] for c in members if c["id"] != target["id"]]
+        merge_channels(target["id"], others)
+        merged += len(others)
+        log.info("merged channels %s into %s (same guide channel %s)",
+                 others, target["id"], target["epg_channel_id"])
+    return {"merged": merged}
 
 
 def detach_stream(stream_id: int, new_channel_name: str | None = None) -> int:
