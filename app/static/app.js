@@ -301,6 +301,9 @@ async function openChannel(id) {
       ${c.guides.length ? `<button class="small" id="epg-none">No guide</button>` : ""}</div>
     <input id="epg-search" placeholder="Search guide channels to add…" style="margin-top:8px;width:100%">
     <div class="epg-results" id="epg-results" hidden></div>
+    <h3>Listings</h3>
+    <p class="hint">What each guide has for this channel, lined up by time, next to what your player gets. Times are in this browser's time zone. Use Compare in the search above to look at a guide channel before adding it.</p>
+    <div class="listings" id="listings"><span class="muted">Loading listings…</span></div>
     <h3>Streams (best first)</h3>
     <table class="grid" id="stream-table"><tr><th>Source</th><th>Original name</th><th>Status</th><th>Video</th><th>Checked</th><th></th></tr>
     ${c.streams.map((s, i) => `<tr>
@@ -344,12 +347,25 @@ async function openChannel(id) {
     const v = e.target.value.trim(); if (!v) { box.hidden = true; return; }
     const r = await api(`/api/epg-channels?search=${encodeURIComponent(v)}`);
     box.hidden = false;
-    box.innerHTML = r.map((x) => `<div data-src="${x.epg_source_id}" data-xid="${esc(x.xml_id)}"><b>${esc(x.xml_id)}</b> ${esc(JSON.parse(x.display_names).join(", "))} <span class="muted">· ${esc(x.source_name)}</span></div>`).join("") || `<div class="muted">No matches</div>`;
+    box.innerHTML = r.map((x) => `<div data-src="${x.epg_source_id}" data-xid="${esc(x.xml_id)}"><button class="small" data-preview title="Show its listings below without adding it">Compare</button> <b>${esc(x.xml_id)}</b> ${esc(JSON.parse(x.display_names).join(", "))} <span class="muted">· ${esc(x.source_name)}</span></div>`).join("") || `<div class="muted">No matches</div>`;
   });
   box.onclick = async (e) => {
     const d = e.target.closest("[data-xid]"); if (!d) return;
+    if (e.target.closest("[data-preview]")) {
+      const key = `${d.dataset.src}|${d.dataset.xid}`;
+      if (!listingPreviews.cols.some((p) => p.key === key)) {
+        const p = await api(`/api/epg-sources/${d.dataset.src}/listings?xml_id=${encodeURIComponent(d.dataset.xid)}`);
+        listingPreviews.cols.push({ ...p, key });
+      }
+      showListings(id);
+      $("#listings").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
     setGuides([...c.guides, { epg_source_id: +d.dataset.src, xml_id: d.dataset.xid }]);
   };
+  if (listingPreviews.cid !== id) { listingPreviews.cid = id; listingPreviews.cols = []; }
+  listingCache = null;
+  showListings(id);
   $("#stream-table").onclick = async (e) => {
     const b = e.target.closest("[data-sact]"); if (!b) return;
     const sid = b.dataset.sid;
@@ -363,6 +379,64 @@ async function openChannel(id) {
       openChannel(r.channel_id);
     }
   };
+}
+
+// Guide listings side by side in the channel dialog. Previews are guide channels
+// the user is comparing before adding; they last while the same channel is open.
+const listingPreviews = { cid: null, cols: [] };
+let listingCache = null;
+
+async function showListings(cid) {
+  const el = $("#listings");
+  if (!el) return;
+  try {
+    if (!listingCache || listingCache.cid !== cid) listingCache = { cid, data: await api(`/api/channels/${cid}/listings`) };
+  } catch (err) { el.innerHTML = `<span class="err">Couldn't read the guides: ${esc(String(err.message || err))}</span>`; return; }
+  if ($("#listings") !== el || listingCache.cid !== cid) return;  // dialog moved on meanwhile
+  el.innerHTML = renderListings(listingCache.data, listingPreviews.cols);
+  el.onclick = (e) => {
+    const b = e.target.closest("[data-unpreview]"); if (!b) return;
+    listingPreviews.cols = listingPreviews.cols.filter((p) => p.key !== b.dataset.unpreview);
+    showListings(cid);
+  };
+  const now = el.querySelector("tr.now-row");
+  if (now) el.scrollTop = Math.max(0, now.offsetTop - el.querySelector("thead").offsetHeight);
+}
+
+function renderListings(data, previews) {
+  const cols = [
+    { label: "Your player gets", sub: "merged", progs: data.merged, merged: true },
+    ...data.guides.map((g, i) => ({ label: `#${i + 1} ${g.source_name}`, sub: g.xml_id, progs: g.programmes })),
+    ...previews.map((p) => ({ label: p.source_name, sub: p.xml_id, progs: p.programmes, key: p.key })),
+  ];
+  if (!data.guides.length && !previews.length) return `<span class="muted">This channel has no guide yet. Search above and press Compare to look at one.</span>`;
+  const t = (s) => new Date(s).getTime();
+  const from = t(data.from), nowMs = Date.now();
+  const starts = [...new Set(cols.flatMap((c) => c.progs.map((p) => Math.max(t(p.start), from))))].sort((a, b) => a - b);
+  if (!starts.length) return `<span class="muted">None of these guides has programmes for the next day. The guide file may be old or empty; try refreshing it on the Guide (EPG) page.</span>`;
+  const hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = (ms) => new Date(ms).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  const ptr = cols.map(() => 0);
+  let html = `<table class="grid listing-grid"><thead><tr><th>Time</th>${cols.map((c) =>
+    `<th${c.merged ? ' class="merged"' : ""}>${esc(c.label)}${c.key ? ` <span class="pill warn">not added</span> <button class="small" data-unpreview="${esc(c.key)}">✕</button>` : ""}<div class="muted">${esc(c.sub)} · ${c.progs.length} programmes</div></th>`).join("")}</tr></thead><tbody>`;
+  let lastDay = "";
+  for (const s of starts) {
+    if (day(s) !== lastDay) { lastDay = day(s); html += `<tr class="day"><td colspan="${cols.length + 1}">${esc(lastDay)}</td></tr>`; }
+    const cells = cols.map((c, ci) => {
+      const ps = c.progs;
+      while (ptr[ci] < ps.length && t(ps[ptr[ci]].stop) <= s && Math.max(t(ps[ptr[ci]].start), from) < s) ptr[ci]++;
+      const p = ps[ptr[ci]];
+      if (!p || Math.max(t(p.start), from) > s) return `<td class="gap">${c.merged ? "nothing" : ""}</td>`;
+      const isNow = t(p.start) <= nowMs && nowMs < t(p.stop);
+      if (Math.max(t(p.start), from) < s) return `<td class="cont${isNow ? " now" : ""}"></td>`;
+      const tip = `${hm(t(p.start))}–${hm(t(p.stop))}${p.subtitle ? `\n${p.subtitle}` : ""}${p.desc ? `\n\n${p.desc}` : ""}`;
+      return `<td class="prog${isNow ? " now" : ""}" title="${esc(tip)}"><b>${esc(p.title || "(no title)")}</b>${c.merged && p.rank > 0 ? ` <span class="pill warn">from #${p.rank + 1}</span>` : ""}
+        ${p.subtitle ? `<div class="muted">${esc(p.subtitle)}</div>` : ""}<div class="muted">until ${hm(t(p.stop))}</div></td>`;
+    });
+    const rowNow = s <= nowMs && cols.some((c, ci) => { const p = c.progs[ptr[ci]]; return p && t(p.start) <= nowMs && nowMs < t(p.stop) && Math.max(t(p.start), from) === s; });
+    html += `<tr${rowNow ? ' class="now-row"' : ""}><td class="muted">${hm(s)}</td>${cells.join("")}</tr>`;
+  }
+  return html + "</tbody></table>";
 }
 
 // ------------------------------------------------------------ EPG
