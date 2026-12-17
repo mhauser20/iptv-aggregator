@@ -115,6 +115,16 @@ CREATE TABLE IF NOT EXISTS epg_channels (
     PRIMARY KEY (epg_source_id, xml_id)
 );
 
+-- ranked guide matches per channel; rank 0 is mirrored into channels.epg_*
+CREATE TABLE IF NOT EXISTS channel_epg (
+    channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    rank INTEGER NOT NULL,
+    epg_source_id INTEGER NOT NULL REFERENCES epg_sources(id) ON DELETE CASCADE,
+    xml_id TEXT NOT NULL,
+    how TEXT,  -- tvg | name | loose | NULL for manual
+    PRIMARY KEY (channel_id, rank)
+);
+
 CREATE TABLE IF NOT EXISTS name_filters (
     id INTEGER PRIMARY KEY,
     pattern TEXT NOT NULL,
@@ -181,6 +191,40 @@ def init() -> None:
         have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
         if column not in have:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    # databases from before ranked guide matches: copy the single match to rank 0
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(channels)")}
+    if {"epg_source_id", "epg_channel_id", "epg_match"} <= have and \
+            conn.execute("SELECT COUNT(*) FROM channel_epg").fetchone()[0] == 0:
+        conn.execute(
+            """INSERT OR IGNORE INTO channel_epg(channel_id, rank, epg_source_id, xml_id, how)
+               SELECT c.id, 0, c.epg_source_id, c.epg_channel_id, c.epg_match FROM channels c
+               JOIN epg_sources s ON s.id = c.epg_source_id
+               WHERE c.epg_channel_id IS NOT NULL""")
+
+
+def set_channel_guides(conn, channel_id: int, guides: list[tuple[int, str, str | None]]) -> None:
+    """Replace a channel's ranked guide list [(epg_source_id, xml_id, how)] and mirror
+    rank 0 into channels.epg_source_id / epg_channel_id / epg_match."""
+    conn.execute("DELETE FROM channel_epg WHERE channel_id=?", (channel_id,))
+    conn.executemany(
+        "INSERT INTO channel_epg(channel_id, rank, epg_source_id, xml_id, how) VALUES(?,?,?,?,?)",
+        [(channel_id, i, src, xml, how) for i, (src, xml, how) in enumerate(guides)],
+    )
+    first = guides[0] if guides else (None, None, None)
+    conn.execute("UPDATE channels SET epg_source_id=?, epg_channel_id=?, epg_match=? WHERE id=?",
+                 (first[0], first[1], first[2], channel_id))
+
+
+def sync_primary_guides(conn) -> None:
+    """Re-mirror each channel's first remaining guide (after guide sources are deleted)."""
+    conn.execute(
+        """UPDATE channels SET
+             epg_source_id = (SELECT e.epg_source_id FROM channel_epg e WHERE e.channel_id=channels.id
+                              ORDER BY e.rank LIMIT 1),
+             epg_channel_id = (SELECT e.xml_id FROM channel_epg e WHERE e.channel_id=channels.id
+                               ORDER BY e.rank LIMIT 1),
+             epg_match = (SELECT e.how FROM channel_epg e WHERE e.channel_id=channels.id
+                          ORDER BY e.rank LIMIT 1)""")
 
 
 def q(sql: str, params: tuple | list | dict = ()) -> list[dict]:

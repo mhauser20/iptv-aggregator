@@ -220,7 +220,14 @@ $("#ch-merge").onclick = async () => {
 async function openChannel(id) {
   const c = await api(`/api/channels/${id}`);
   const dlg = $("#ch-dialog");
-  const epgNames = c.epg ? JSON.parse(c.epg.display_names || "[]").join(", ") : "";
+  const how = { tvg: "tvg-id", name: "name", loose: "loose name" };
+  const guideRows = c.guides.map((g, i) => `<tr${g.source_enabled ? "" : ' class="off"'}>
+      <td class="muted">${i + 1}</td>
+      <td><span class="pill ${i === 0 ? "ok" : ""}">${esc(g.xml_id)}</span> ${esc(g.display_names.join(", "))}</td>
+      <td class="muted">${esc(g.source_name)}${g.how ? ` · by ${how[g.how] || g.how}` : ""}${i === 0 ? " · main" : " · fills gaps"}</td>
+      <td><button class="small" data-gact="up" data-i="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+          <button class="small" data-gact="down" data-i="${i}" ${i === c.guides.length - 1 ? "disabled" : ""}>↓</button>
+          <button class="small danger" data-gact="remove" data-i="${i}">Remove</button></td></tr>`).join("");
   $("#ch-detail").innerHTML = `
     <div class="detail-head">${c.logo ? `<img src="${esc(c.logo)}">` : ""}<div><h2>${esc(c.name)}</h2>
       <div class="muted">Matched as: ${esc(c.auto_name)} · ${c.streams.length} streams</div></div></div>
@@ -234,13 +241,14 @@ async function openChannel(id) {
         <span class="muted">Clearing name, group or logo returns to the automatic value.</span></div>
     </form>
     <h3>Guide</h3>
-    <div>${c.epg_channel_id ? `<span class="pill ok">${esc(c.epg_channel_id)}</span> ${esc(epgNames)} <span class="muted">from ${esc(c.epg?.source_name || "")}${c.epg_manual ? " (manual)" : " (auto)"}</span>` : `<span class="pill warn">no guide</span>`}
-      ${c.epg_manual ? `<button class="small" id="epg-auto">Back to automatic</button>` : ""}
-      <button class="small" id="epg-none">No guide</button></div>
-    <input id="epg-search" placeholder="Search guide channels to assign…" style="margin-top:8px;width:100%">
+    <p class="hint">The first guide is used in full; the ones below only fill times it leaves empty. ${c.epg_manual ? "Set by hand." : "Matched automatically."}</p>
+    ${c.guides.length ? `<table class="grid" id="guide-table">${guideRows}</table>` : `<span class="pill warn">no guide</span>`}
+    <div style="margin-top:6px">${c.epg_manual ? `<button class="small" id="epg-auto">Back to automatic</button>` : ""}
+      ${c.guides.length ? `<button class="small" id="epg-none">No guide</button>` : ""}</div>
+    <input id="epg-search" placeholder="Search guide channels to add…" style="margin-top:8px;width:100%">
     <div class="epg-results" id="epg-results" hidden></div>
     <h3>Streams (best first)</h3>
-    <table class="grid"><tr><th>Source</th><th>Original name</th><th>Status</th><th>Video</th><th>Checked</th><th></th></tr>
+    <table class="grid" id="stream-table"><tr><th>Source</th><th>Original name</th><th>Status</th><th>Video</th><th>Checked</th><th></th></tr>
     ${c.streams.map((s, i) => `<tr>
       <td>${esc(s.source_name)}${i === 0 ? ' <span class="pill ok">plays</span>' : ""}${s.preference ? ' <span class="pill warn">preferred</span>' : ""}${s.pinned_channel_id ? ' <span class="pill">pinned</span>' : ""}</td>
       <td>${esc(s.name)}<div class="muted">${esc(s.group_title)}</div></td>
@@ -261,9 +269,22 @@ async function openChannel(id) {
     dlg.close(); loaders.channels();
   };
   $("#ch-test").onclick = async () => { await post(`/api/channels/${id}/test`); refreshStatus(); setTimeout(() => openChannel(id), 4000); };
-  $("#epg-none").onclick = async () => { await put(`/api/channels/${id}`, { epg_channel_id: null }); setTimeout(() => openChannel(id), 800); };
+  const setGuides = async (list) => {
+    await put(`/api/channels/${id}/epg`, { guides: list.map((g) => ({ epg_source_id: g.epg_source_id, xml_id: g.xml_id })) });
+    openChannel(id);
+  };
+  const noneBtn = $("#epg-none");
+  if (noneBtn) noneBtn.onclick = () => setGuides([]);
   const autoBtn = $("#epg-auto");
-  if (autoBtn) autoBtn.onclick = async () => { await put(`/api/channels/${id}`, { epg_channel_id: null, epg_auto: true }); setTimeout(() => openChannel(id), 1500); };
+  if (autoBtn) autoBtn.onclick = async () => { await put(`/api/channels/${id}/epg`, { auto: true }); setTimeout(() => openChannel(id), 1500); };
+  const gt = $("#guide-table");
+  if (gt) gt.onclick = (e) => {
+    const b = e.target.closest("[data-gact]"); if (!b) return;
+    const list = [...c.guides], i = +b.dataset.i;
+    if (b.dataset.gact === "remove") list.splice(i, 1);
+    else { const j = b.dataset.gact === "up" ? i - 1 : i + 1; [list[i], list[j]] = [list[j], list[i]]; }
+    setGuides(list);
+  };
   const box = $("#epg-results");
   $("#epg-search").oninput = debounce(async (e) => {
     const v = e.target.value.trim(); if (!v) { box.hidden = true; return; }
@@ -273,10 +294,9 @@ async function openChannel(id) {
   });
   box.onclick = async (e) => {
     const d = e.target.closest("[data-xid]"); if (!d) return;
-    await put(`/api/channels/${id}`, { epg_source_id: +d.dataset.src, epg_channel_id: d.dataset.xid });
-    setTimeout(() => openChannel(id), 800);
+    setGuides([...c.guides, { epg_source_id: +d.dataset.src, xml_id: d.dataset.xid }]);
   };
-  $("#ch-detail table").onclick = async (e) => {
+  $("#stream-table").onclick = async (e) => {
     const b = e.target.closest("[data-sact]"); if (!b) return;
     const sid = b.dataset.sid;
     if (b.dataset.sact === "test") { b.textContent = "…"; await post(`/api/streams/${sid}/test`); openChannel(id); }

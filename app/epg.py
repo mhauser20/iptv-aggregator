@@ -1,4 +1,5 @@
 """XMLTV guide sources: download, index, match to channels, and build one merged guide."""
+import bisect
 import gzip
 import json
 import logging
@@ -89,18 +90,22 @@ def refresh_epg_source(epg_source_id: int) -> dict:
         return {"ok": False, "error": str(e)}
 
 
-def auto_match() -> dict:
-    """Give every channel without a manual EPG choice the best guide channel.
+METHOD_RANK = {"tvg-own": 0, "tvg": 1, "name": 2, "loose": 3}
 
-    Order: exact tvg-id from any of the channel's streams (guide sources from the
-    same provider first, then by priority), then normalized display-name.
+
+def auto_match() -> dict:
+    """Give every channel without a manual guide choice a ranked list of guide channels.
+
+    Each enabled guide source contributes at most one candidate, found by exact
+    tvg-id of any of the channel's streams, then normalized display name, then a
+    loose name. The list is ordered by how confident the match is (tvg-id from the
+    stream's own provider guide, other tvg-id, name, loose) and then by guide priority.
     """
     strip = bool(db.setting("strip_country_prefix"))
     srcs = db.q("SELECT id, priority, origin_source_id FROM epg_sources WHERE enabled=1 "
                 "ORDER BY priority DESC, id")
-    if not srcs:
-        return {"matched": 0}
     order = {s["id"]: i for i, s in enumerate(srcs)}
+    origin = {s["id"]: s["origin_source_id"] for s in srcs}
     by_id: dict[str, list[tuple[int, str]]] = defaultdict(list)
     by_name: dict[str, list[tuple[int, str]]] = defaultdict(list)
     by_loose: dict[str, list[tuple[int, str]]] = defaultdict(list)
@@ -115,46 +120,53 @@ def auto_match() -> dict:
             k = normalize(n, strip, loose=True)
             if k:
                 by_loose[k].append(item)
-    for lst in list(by_id.values()) + list(by_name.values()) + list(by_loose.values()):
-        lst.sort(key=lambda it: order.get(it[0], 999))
 
-    origin = {s["id"]: s["origin_source_id"] for s in srcs}
     streams_by_channel: dict[int, list[dict]] = defaultdict(list)
     for s in db.q("SELECT channel_id, source_id, tvg_id, name FROM streams "
                   "WHERE channel_id IS NOT NULL AND active=1"):
         streams_by_channel[s["channel_id"]].append(s)
 
-    updates = []
+    lists: dict[int, list[tuple[int, str, str]]] = {}
     matched = 0
     for ch in db.q("SELECT id, name FROM channels WHERE epg_manual=0"):
-        best = None
-        how = None
-        cands = []
-        for s in streams_by_channel.get(ch["id"], []):
+        streams = streams_by_channel.get(ch["id"], [])
+        best: dict[int, tuple[int, str, str]] = {}  # epg source -> (method rank, xml_id, how)
+
+        def offer(src_id: int, xml_id: str, method: str) -> None:
+            cur = best.get(src_id)
+            if cur is None or METHOD_RANK[method] < cur[0]:
+                best[src_id] = (METHOD_RANK[method], xml_id, "tvg" if method == "tvg-own" else method)
+
+        for s in streams:
             t = normalize_tvg_id(s["tvg_id"])
-            for it in by_id.get(t, []) if t else []:
-                # prefer the guide that came with the same provider as the tvg-id
-                cands.append((0 if origin.get(it[0]) == s["source_id"] else 1, order[it[0]], it))
-        if cands:
-            best, how = min(cands)[2], "tvg"
-        else:
-            raw = [ch["name"]] + [s["name"] for s in streams_by_channel.get(ch["id"], [])]
-            for index_, loose in ((by_name, False), (by_loose, True)):
-                for n in {normalize(x, strip, loose=loose) for x in raw}:
-                    if index_.get(n):
-                        it = index_[n][0]
-                        if best is None or order[it[0]] < order[best[0]]:
-                            best = it
-                if best:
-                    how = "loose" if loose else "name"
-                    break
-        if best:
+            for src_id, xml_id in by_id.get(t, []) if t else []:
+                offer(src_id, xml_id, "tvg-own" if origin.get(src_id) == s["source_id"] else "tvg")
+        raw = [ch["name"]] + [s["name"] for s in streams]
+        for index_, method in ((by_name, "name"), (by_loose, "loose")):
+            for n in {normalize(x, strip, loose=(method == "loose")) for x in raw}:
+                for src_id, xml_id in index_.get(n, []):
+                    offer(src_id, xml_id, method)
+
+        ranked = sorted(best.items(), key=lambda kv: (kv[1][0], order[kv[0]], kv[0]))
+        lists[ch["id"]] = [(src_id, xml_id, how) for src_id, (_, xml_id, how) in ranked]
+        if ranked:
             matched += 1
-        updates.append((best[0] if best else None, best[1] if best else None, how, ch["id"]))
     with db.transaction() as conn:
-        conn.executemany("UPDATE channels SET epg_source_id=?, epg_channel_id=?, epg_match=? WHERE id=?",
-                         updates)
-    return {"matched": matched, "channels": len(updates)}
+        for cid, guides in lists.items():
+            db.set_channel_guides(conn, cid, guides)
+    return {"matched": matched, "channels": len(lists)}
+
+
+def channel_guides(channel_ids: list[int] | None = None) -> dict[int, list[tuple[int, str]]]:
+    """channel id -> [(epg_source_id, xml_id)] in rank order (enabled guide sources only)."""
+    rows = db.q("SELECT e.channel_id, e.epg_source_id, e.xml_id FROM channel_epg e "
+                "JOIN epg_sources s ON s.id=e.epg_source_id AND s.enabled=1 ORDER BY e.channel_id, e.rank")
+    out: dict[int, list[tuple[int, str]]] = defaultdict(list)
+    wanted = set(channel_ids) if channel_ids is not None else None
+    for r in rows:
+        if wanted is None or r["channel_id"] in wanted:
+            out[r["channel_id"]].append((r["epg_source_id"], r["xml_id"]))
+    return out
 
 
 def _parse_xmltv_time(s: str) -> datetime | None:
@@ -171,11 +183,33 @@ def _parse_xmltv_time(s: str) -> datetime | None:
     return base.replace(tzinfo=timezone.utc)
 
 
+OVERLAP_TOLERANCE = timedelta(seconds=60)
+
+
+MAX_PROGRAMME = timedelta(hours=24)
+
+
+def _overlaps(start: datetime, stop: datetime, taken: list[tuple[datetime, datetime]]) -> bool:
+    """taken is sorted by start. Overlaps shorter than OVERLAP_TOLERANCE don't count.
+    Programmes longer than MAX_PROGRAMME are assumed not to exist in real guides."""
+    j = bisect.bisect_left(taken, (stop - OVERLAP_TOLERANCE, stop)) - 1
+    while j >= 0:
+        a, b = taken[j]
+        if a < start - MAX_PROGRAMME:
+            break
+        if b > start + OVERLAP_TOLERANCE:
+            return True
+        j -= 1
+    return False
+
+
 def build(output_channels: list[dict], out_path: Path | None = None) -> dict:
     """Write the merged guide for the channels in the output playlist.
 
-    output_channels: dicts with id, tvg_id (id written to the playlist), name, logo,
-    epg_source_id, epg_channel_id.
+    output_channels: dicts with id, tvg_id (id written to the playlist), name, logo.
+    Each channel's guides come from channel_epg in rank order. All programmes of
+    the first guide are kept; later guides only fill time the earlier ones leave
+    empty. Every guide file is read once.
     """
     config.ensure_dirs()
     out_path = out_path or (config.OUTPUT_DIR / "epg.xml")
@@ -184,13 +218,44 @@ def build(output_channels: list[dict], out_path: Path | None = None) -> dict:
     now = datetime.now(timezone.utc)
     lo, hi = now - timedelta(days=days_past), now + timedelta(days=days_future)
 
-    wanted: dict[int, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    guides = channel_guides([ch["id"] for ch in output_channels])
+    # (epg source, xml id) -> [(playlist tvg id, rank)]
+    wanted: dict[int, dict[str, list[tuple[str, int]]]] = defaultdict(lambda: defaultdict(list))
     for ch in output_channels:
-        if ch.get("epg_source_id") and ch.get("epg_channel_id"):
-            wanted[ch["epg_source_id"]][ch["epg_channel_id"]].append(ch["tvg_id"])
+        lst = guides.get(ch["id"])
+        if not lst and ch.get("epg_source_id") and ch.get("epg_channel_id"):
+            lst = [(ch["epg_source_id"], ch["epg_channel_id"])]  # set outside the ranked list
+        for rank, (src_id, xml_id) in enumerate(lst or []):
+            wanted[src_id][xml_id].append((ch["tvg_id"], rank))
+
+    # playlist tvg id -> [(rank, start, stop, xml bytes)]
+    candidates: dict[str, list[tuple[int, datetime, datetime, bytes]]] = defaultdict(list)
+    for src_id, idmap in wanted.items():
+        path = cache_path(src_id)
+        if not path.exists():
+            continue
+        try:
+            with _open_xml(path) as f:
+                for _, el in etree.iterparse(f, events=("end",), tag="programme",
+                                             recover=True, huge_tree=True):
+                    targets = idmap.get(el.get("channel", ""))
+                    if targets:
+                        start = _parse_xmltv_time(el.get("start"))
+                        stop = _parse_xmltv_time(el.get("stop")) or start
+                        if start and stop and stop >= lo and start <= hi:
+                            el.tail = None
+                            for tvg_id, rank in targets:
+                                el.set("channel", tvg_id)
+                                candidates[tvg_id].append(
+                                    (rank, start, stop, etree.tostring(el, encoding="UTF-8")))
+                    el.clear()
+                    while el.getprevious() is not None:
+                        del el.getparent()[0]
+        except etree.XMLSyntaxError as e:
+            log.warning("EPG source %s unreadable: %s", src_id, e)
 
     tmp = out_path.with_suffix(".tmp")
-    written = 0
+    written = filled = 0
     with open(tmp, "wb") as out:
         out.write(b'<?xml version="1.0" encoding="UTF-8"?>\n'
                   b'<tv generator-info-name="iptv-aggregator">\n')
@@ -200,32 +265,27 @@ def build(output_channels: list[dict], out_path: Path | None = None) -> dict:
             if ch.get("logo"):
                 etree.SubElement(el, "icon", src=ch["logo"])
             out.write(etree.tostring(el, encoding="UTF-8") + b"\n")
-        for src_id, idmap in wanted.items():
-            path = cache_path(src_id)
-            if not path.exists():
+        for ch in output_channels:
+            cands = candidates.pop(ch["tvg_id"], [])
+            if not cands:
                 continue
-            try:
-                with _open_xml(path) as f:
-                    for _, el in etree.iterparse(f, events=("end",), tag="programme",
-                                                 recover=True, huge_tree=True):
-                        targets = idmap.get(el.get("channel", ""))
-                        if targets:
-                            start = _parse_xmltv_time(el.get("start"))
-                            stop = _parse_xmltv_time(el.get("stop")) or start
-                            if start and stop and stop >= lo and start <= hi:
-                                el.tail = None
-                                for t in targets:
-                                    el.set("channel", t)
-                                    out.write(etree.tostring(el, encoding="UTF-8") + b"\n")
-                                    written += 1
-                        el.clear()
-                        while el.getprevious() is not None:
-                            del el.getparent()[0]
-            except etree.XMLSyntaxError as e:
-                log.warning("EPG source %s unreadable: %s", src_id, e)
+            cands.sort(key=lambda c: (c[0], c[1]))
+            top = cands[0][0]  # best rank that actually has programmes
+            taken: list[tuple[datetime, datetime]] = []
+            accepted: list[tuple[datetime, bytes]] = []
+            for rank, start, stop, xml in cands:
+                if rank != top and _overlaps(start, stop, taken):
+                    continue
+                bisect.insort(taken, (start, stop))
+                accepted.append((start, xml))
+                filled += rank != top
+            accepted.sort(key=lambda a: a[0])
+            for _, xml in accepted:
+                out.write(xml + b"\n")
+            written += len(accepted)
         out.write(b"</tv>\n")
     tmp.replace(out_path)
     with open(out_path, "rb") as fi, gzip.open(str(out_path) + ".gz.tmp", "wb", compresslevel=6) as fo:
         shutil.copyfileobj(fi, fo)
     Path(str(out_path) + ".gz.tmp").replace(str(out_path) + ".gz")
-    return {"channels": len(output_channels), "programmes": written}
+    return {"channels": len(output_channels), "programmes": written, "gap_filled": filled}

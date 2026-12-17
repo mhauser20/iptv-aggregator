@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Automatic matching
-For channels without manual guide choices, the system SHALL build a ranked list of guide channels, at most one per enabled guide source. Each guide source contributes its best candidate by: exact tvg-id of any of the channel's streams, then normalized display name, then a loose name match that also ignores words like "channel", "tv", "network". The list is ordered with the guide from the same provider as a tvg-id match first, then by guide priority.
+For channels without manual guide choices, the system SHALL build a ranked list of guide channels, at most one per enabled guide source. Each guide source contributes its best candidate by: exact tvg-id of any of the channel's streams, then normalized display name, then a loose name match that also ignores words like "channel", "tv", "network". The list is ordered by match confidence (tvg-id match in the guide that came with the same provider as the stream, other tvg-id match, display name, loose name) and then by guide priority.
 
 #### Scenario: Name-only match
 - **WHEN** a channel `Fox News` has no tvg-id and a guide lists `Fox News Channel HD`

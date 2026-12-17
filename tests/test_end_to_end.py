@@ -50,6 +50,11 @@ def test_full_pipeline(server):
         assert ch["CNN"]["epg_channel_id"] in ("cnn.us", "CNN.us")
         assert ch["Fox News"]["epg_channel_id"] == "FoxNews.us"  # matched by display name
         assert ch["CNN"]["epg_match"] == "tvg" and ch["Fox News"]["epg_match"] == "loose"
+        # ranked guide lists: CNN is in the provider guides (tvg-id) and the rank-0 entry is mirrored
+        cnn_guides = db.q("SELECT rank, xml_id, how FROM channel_epg WHERE channel_id=? ORDER BY rank",
+                          (ch["CNN"]["id"],))
+        assert cnn_guides[0]["xml_id"] == ch["CNN"]["epg_channel_id"] and cnn_guides[0]["how"] == "tvg"
+        assert len(cnn_guides) == 2  # provider A's guide and provider B's guide both list CNN
         assert client.get("/api/settings").json()["merge_by_epg"] is True
         assert "XXX Channel" not in ch
 
@@ -109,6 +114,25 @@ def test_full_pipeline(server):
         jobs.rebuild_outputs()
         ch4 = _channels(client)
         assert ch4["CNN US"]["stream_count"] == 2 and "CNN Backup" not in ch4
+
+        # ranked guide list API: reorder, remove, back to automatic
+        cid = ch["CNN"]["id"]
+        guides = client.get(f"/api/channels/{cid}").json()["guides"]
+        assert len(guides) == 2 and guides[0]["rank"] == 0 and guides[0]["source_name"]
+        rev = [{"epg_source_id": g["epg_source_id"], "xml_id": g["xml_id"]} for g in reversed(guides)]
+        r = client.put(f"/api/channels/{cid}/epg", json={"guides": rev})
+        assert [g["xml_id"] for g in r.json()["guides"]] == [g["xml_id"] for g in reversed(guides)]
+        jobs.rebuild_outputs()  # manual order survives automatic matching
+        after = client.get(f"/api/channels/{cid}").json()
+        assert [g["xml_id"] for g in after["guides"]] == [g["xml_id"] for g in reversed(guides)]
+        assert after["epg_manual"] == 1 and after["epg_channel_id"] == rev[0]["xml_id"]
+        assert client.put(f"/api/channels/{cid}/epg", json={"guides": rev[:1]}).json()["guides"][0]["xml_id"] == rev[0]["xml_id"]
+        assert client.put(f"/api/channels/{cid}/epg", json={"guides": []}).json()["guides"] == []
+        assert client.get("/api/channels?epg=missing&size=500").json()["total"] >= 1
+        assert client.put(f"/api/channels/{cid}/epg", json={"guides": [{"epg_source_id": 9999, "xml_id": "x"}]}).status_code == 400
+        client.put(f"/api/channels/{cid}/epg", json={"auto": True})
+        jobs.rebuild_outputs()
+        assert [g["xml_id"] for g in client.get(f"/api/channels/{cid}").json()["guides"]] == [g["xml_id"] for g in guides]
 
         # disabling a channel removes it from the playlist
         client.put(f"/api/channels/{ch['ESPN']['id']}", json={"enabled": False})

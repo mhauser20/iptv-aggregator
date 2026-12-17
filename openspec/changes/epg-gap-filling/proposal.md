@@ -10,7 +10,7 @@ Each channel currently takes its whole guide from a single XMLTV channel. Provid
 - The output guide fills each channel's timeline from its first-ranked guide, then fills any gaps from the next-ranked guides, without overlapping programmes.
 - A channel whose top guide has no programmes at all still gets a guide from the next source instead of showing empty.
 - The channel detail view lists all matched guides in order, and the user can reorder, remove, or add guide channels for that channel.
-- The Channels list "Has guide" filter counts a channel as having a guide if any matched guide has programmes in the window.
+- The Channels list "Has guide" filter and the dashboard count treat a channel as having a guide if it has at least one matched guide.
 
 ## Capabilities
 

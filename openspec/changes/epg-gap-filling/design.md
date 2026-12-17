@@ -22,14 +22,14 @@ Keeps one-to-many cleanly; rank 0 is the primary. `channels.epg_source_id/epg_ch
 Migration on startup: copy each channel's existing match into `channel_epg` at rank 0 if the table is empty.
 
 **2. Build in source-rank order, tracking occupied intervals per output channel.**
-Process guide sources in priority order. For each source, stream its file once; for every programme of a wanted (source, xml_id), for each output channel mapped to it at rank r, accept it if no already-accepted programme for that channel overlaps `[start, stop)`. Because a channel's rank-0 guide may not be the highest-priority *source* overall (same-provider preference), accepted programmes are buffered per channel as `(start, stop, rank, xml_bytes)` and resolved after all sources are read: sort candidates by rank then start, greedily accept non-overlapping ones, then write channel by channel. Memory: only programmes for playlist channels inside the date window — roughly channels × 7 days × ~25 programmes × ~500 bytes ≈ 90 MB for 1,000 channels per guide; acceptable for an LXC with 1 GB, and bounded by the window setting.
+Process guide sources in priority order. For each source, stream its file once; for every programme of a wanted (source, xml_id), for each output channel mapped to it at rank r, accept it if no already-accepted programme for that channel overlaps `[start, stop)`. Because a channel's rank-0 guide may not be the highest-priority *source* overall (same-provider preference), accepted programmes are buffered per channel as `(start, stop, rank, xml_bytes)` and resolved after all sources are read: sort candidates by rank then start, greedily accept non-overlapping ones, then write channel by channel. Memory: only programmes for playlist channels inside the date window are buffered. Measured: 1,000 channels with a 3-day and an 8-day guide (42 MB + 63 MB XML, 260k candidate programmes) build in 10 s with 176 MB peak RSS.
 Alternative: write-through with rank-0 sources first — rejected because rank order differs per channel.
 
-**3. Overlap test uses half-open intervals with a 60-second tolerance.**
+**3. Overlap test uses half-open intervals with a 60-second tolerance.** Overlap scanning assumes no programme is longer than 24 hours, which bounds each check.
 Guides often disagree by seconds at boundaries; without tolerance a gap-filling programme starting at 20:00:30 next to one ending 20:01:00 would be dropped, which is fine, but one ending 19:59:30 next to one starting 20:00:00 must not block. Tolerance treats overlaps under 60s as non-overlapping.
 
 **4. Auto-match keeps one candidate per source.**
-Within a source, the existing preference (tvg-id → name → loose name) picks the candidate; across sources, ordering is same-provider tvg-id match first, then guide priority, then source id.
+Within a source, the existing preference (tvg-id → name → loose name) picks the candidate; across sources, ordering is by match confidence (same-provider tvg-id, other tvg-id, name, loose), then guide priority, then source id. Ranking confidence before priority keeps the old single-match behaviour as rank 0 (a tvg-id match always beat a name match), which `merge-by-guide` relies on.
 
 ## Risks / Trade-offs
 

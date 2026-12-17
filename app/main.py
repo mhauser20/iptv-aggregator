@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import re
 from contextlib import asynccontextmanager
@@ -94,7 +95,8 @@ def status(request: Request):
                   (SELECT COUNT(DISTINCT channel_id) FROM streams WHERE channel_id IS NOT NULL) AS channels,
                   (SELECT COUNT(*) FROM channels c WHERE enabled=1 AND EXISTS
                       (SELECT 1 FROM streams s WHERE s.channel_id=c.id)) AS channels_enabled,
-                  (SELECT COUNT(*) FROM channels c WHERE enabled=1 AND epg_channel_id IS NOT NULL AND EXISTS
+                  (SELECT COUNT(*) FROM channels c WHERE enabled=1
+                      AND EXISTS (SELECT 1 FROM channel_epg e WHERE e.channel_id=c.id) AND EXISTS
                       (SELECT 1 FROM streams s WHERE s.channel_id=c.id)) AS channels_with_epg,
                   (SELECT COUNT(*) FROM epg_sources) AS epg_sources"""
     )
@@ -251,9 +253,9 @@ def list_channels(search: str = "", group: str = "", enabled: str = "", health: 
         where.append("c.enabled=?")
         params.append(int(enabled))
     if epg == "missing":
-        where.append("c.epg_channel_id IS NULL")
+        where.append("NOT EXISTS (SELECT 1 FROM channel_epg e WHERE e.channel_id=c.id)")
     elif epg == "matched":
-        where.append("c.epg_channel_id IS NOT NULL")
+        where.append("EXISTS (SELECT 1 FROM channel_epg e WHERE e.channel_id=c.id)")
     agg = """(SELECT COUNT(*) FROM streams s WHERE s.channel_id=c.id) AS stream_count,
              (SELECT COUNT(*) FROM streams s WHERE s.channel_id=c.id AND s.status='ok') AS ok_count,
              (SELECT COUNT(*) FROM streams s WHERE s.channel_id=c.id AND s.status='dead') AS dead_count,
@@ -293,11 +295,7 @@ def get_channel(cid: int):
         s.pop("headers", None)
         s.pop("source_ua", None)
     ch["streams"] = sts
-    if ch["epg_source_id"]:
-        e = db.one("SELECT x.*, s.name AS source_name FROM epg_channels x JOIN epg_sources s "
-                   "ON s.id=x.epg_source_id WHERE x.epg_source_id=? AND x.xml_id=?",
-                   (ch["epg_source_id"], ch["epg_channel_id"]))
-        ch["epg"] = e
+    ch["guides"] = _channel_guides(cid)
     return ch
 
 
@@ -319,18 +317,61 @@ def update_channel(cid: int, data: dict = Body(...)):
     if "enabled" in data:
         sets.append("enabled=?")
         params.append(1 if data["enabled"] else 0)
-    if "epg_channel_id" in data:
+    if "epg_channel_id" in data:  # older single-guide form, kept for API clients
         if data["epg_channel_id"]:
-            sets += ["epg_source_id=?", "epg_channel_id=?", "epg_manual=1", "epg_match=NULL"]
-            params += [int(data["epg_source_id"]), data["epg_channel_id"]]
+            _set_guides(cid, {"guides": [{"epg_source_id": data["epg_source_id"],
+                                          "xml_id": data["epg_channel_id"]}]})
         elif data.get("epg_auto"):
-            sets.append("epg_manual=0")
-        else:  # explicitly no guide
-            sets += ["epg_source_id=NULL", "epg_channel_id=NULL", "epg_manual=1", "epg_match=NULL"]
+            _set_guides(cid, {"auto": True})
+        else:
+            _set_guides(cid, {"guides": []})
     if sets:
         db.run(f"UPDATE channels SET {','.join(sets)} WHERE id=?", [*params, cid])
     jobs.enqueue("rebuild")
     return {"ok": True}
+
+
+def _channel_guides(cid: int) -> list[dict]:
+    rows = db.q(
+        """SELECT e.rank, e.epg_source_id, e.xml_id, e.how, s.name AS source_name, s.enabled AS source_enabled,
+                  x.display_names, x.icon
+           FROM channel_epg e JOIN epg_sources s ON s.id=e.epg_source_id
+           LEFT JOIN epg_channels x ON x.epg_source_id=e.epg_source_id AND x.xml_id=e.xml_id
+           WHERE e.channel_id=? ORDER BY e.rank""", (cid,))
+    for r in rows:
+        r["display_names"] = json.loads(r["display_names"] or "[]")
+    return rows
+
+
+def _set_guides(cid: int, data: dict) -> None:
+    if not db.one("SELECT id FROM channels WHERE id=?", (cid,)):
+        raise HTTPException(404, "channel not found")
+    if data.get("auto"):
+        db.run("UPDATE channels SET epg_manual=0 WHERE id=?", (cid,))
+        return
+    if not isinstance(data.get("guides"), list):
+        raise HTTPException(400, 'send {"guides": [...]} or {"auto": true}')
+    guides, seen = [], set()
+    for g in data["guides"]:
+        key = (int(g["epg_source_id"]), str(g["xml_id"]))
+        if key in seen:
+            continue
+        if not db.one("SELECT id FROM epg_sources WHERE id=?", (key[0],)):
+            raise HTTPException(400, f"unknown guide source {key[0]}")
+        seen.add(key)
+        guides.append((*key, None))
+    with db.transaction() as conn:
+        conn.execute("UPDATE channels SET epg_manual=1 WHERE id=?", (cid,))
+        db.set_channel_guides(conn, cid, guides)
+
+
+@app.put("/api/channels/{cid}/epg")
+def put_channel_guides(cid: int, data: dict = Body(...)):
+    """{"guides": [{"epg_source_id", "xml_id"}, ...]} in rank order, [] for no guide,
+    or {"auto": true} to go back to automatic matching."""
+    _set_guides(cid, data)
+    jobs.enqueue("rebuild")
+    return {"guides": _channel_guides(cid)}
 
 
 @app.post("/api/channels/bulk")
@@ -436,7 +477,9 @@ def update_epg(eid: int, data: dict = Body(...)):
 
 @app.delete("/api/epg-sources/{eid}")
 def delete_epg(eid: int):
-    db.run("DELETE FROM epg_sources WHERE id=?", (eid,))
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM epg_sources WHERE id=?", (eid,))
+        db.sync_primary_guides(conn)
     epg.cache_path(eid).unlink(missing_ok=True)
     jobs.enqueue("rebuild")
     return {"ok": True}
