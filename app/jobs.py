@@ -1,0 +1,165 @@
+"""Background work: one job at a time, plus a scheduler that queues due refreshes."""
+import logging
+import queue
+import threading
+import time
+import traceback
+from datetime import datetime, timedelta, timezone
+
+from . import db, epg, merge, output, probe, sources
+
+log = logging.getLogger(__name__)
+
+_queue: "queue.Queue[tuple[str, tuple]]" = queue.Queue()
+_queued: set[tuple[str, tuple]] = set()
+_lock = threading.Lock()
+state = {"current": None, "started": None, "last": None, "log": []}
+
+
+def _note(msg: str) -> None:
+    log.info(msg)
+    state["log"] = (state["log"] + [f"{datetime.now().strftime('%H:%M:%S')} {msg}"])[-50:]
+
+
+def rebuild_outputs() -> dict:
+    """Merge channels, match EPG and write the guide file. Cheap enough to run often."""
+    r = merge.rebuild_channels()
+    m = epg.auto_match()
+    chans = output.output_channels()
+    b = epg.build(chans)
+    _note(f"channels {r['channels']} (new {r['created']}), EPG matched {m['matched']}, "
+          f"guide {b['programmes']} programmes")
+    return {"merge": r, "epg_match": m, "epg": b}
+
+
+def refresh_source(source_id: int) -> dict:
+    res = sources.refresh_source(source_id)
+    _note(f"source {source_id}: " + (f"{res['streams']} streams" if res["ok"] else f"failed: {res['error']}"))
+    return res
+
+
+def refresh_epg(epg_id: int) -> dict:
+    res = epg.refresh_epg_source(epg_id)
+    _note(f"guide {epg_id}: " + (f"{res['channels']} channels, {res['programmes']} programmes"
+                                if res["ok"] else f"failed: {res['error']}"))
+    return res
+
+
+def refresh_all() -> None:
+    for s in db.q("SELECT id FROM sources WHERE enabled=1"):
+        refresh_source(s["id"])
+    merge.rebuild_channels()
+    for e in db.q("SELECT id FROM epg_sources WHERE enabled=1"):
+        refresh_epg(e["id"])
+    rebuild_outputs()
+
+
+def test_streams(scope: str = "enabled") -> None:
+    ids = probe.streams_to_test(scope)
+    _note(f"testing {len(ids)} streams")
+    res = probe.test_streams(ids)
+    _note(f"tests done: {res['ok']} ok, {res['dead']} dead")
+    _mark("last_test")
+    rebuild_outputs()
+
+
+def test_channel(channel_id: int) -> None:
+    ids = [r["id"] for r in db.q("SELECT id FROM streams WHERE channel_id=? AND active=1", (channel_id,))]
+    probe.test_streams(ids)
+    _note(f"tested channel {channel_id}: {len(ids)} streams")
+
+
+JOBS = {
+    "rebuild": rebuild_outputs,
+    "refresh_source": refresh_source,
+    "refresh_epg": refresh_epg,
+    "refresh_all": refresh_all,
+    "test_streams": test_streams,
+    "test_channel": test_channel,
+}
+
+
+def enqueue(name: str, *args) -> bool:
+    key = (name, args)
+    with _lock:
+        if key in _queued:
+            return False
+        _queued.add(key)
+    _queue.put(key)
+    return True
+
+
+def pending() -> list[str]:
+    with _lock:
+        return [n for n, _ in _queued]
+
+
+def _worker() -> None:
+    while True:
+        name, args = _queue.get()
+        state["current"], state["started"] = name, time.time()
+        try:
+            JOBS[name](*args)
+        except Exception:
+            _note(f"{name} crashed: {traceback.format_exc().splitlines()[-1]}")
+            log.exception("job %s failed", name)
+        finally:
+            with _lock:
+                _queued.discard((name, args))
+            state["current"], state["last"] = None, name
+            if _queue.empty():
+                state["started"] = None
+
+
+def _mark(key: str) -> None:
+    db.run("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+           ("_" + key, f'"{sources.now_iso()}"'))
+
+
+def _last(key: str) -> datetime | None:
+    row = db.one("SELECT value FROM settings WHERE key=?", ("_" + key,))
+    return _ts(row["value"].strip('"')) if row else None
+
+
+def _ts(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def _due(last: str | None, hours: float) -> bool:
+    if not hours or hours <= 0:
+        return False
+    t = _ts(last)
+    return t is None or datetime.now(timezone.utc) - t >= timedelta(hours=hours)
+
+
+def _scheduler() -> None:
+    time.sleep(5)
+    while True:
+        try:
+            changed = False
+            for s in db.q("SELECT id, last_refresh, refresh_hours FROM sources WHERE enabled=1"):
+                if _due(s["last_refresh"], s["refresh_hours"]):
+                    changed |= enqueue("refresh_source", s["id"])
+            for e in db.q("SELECT id, last_refresh, refresh_hours FROM epg_sources WHERE enabled=1"):
+                if _due(e["last_refresh"], e["refresh_hours"]):
+                    changed |= enqueue("refresh_epg", e["id"])
+            if changed:
+                enqueue("rebuild")
+            hours = float(db.setting("test_interval_hours") or 0)
+            last = _last("last_test")
+            if hours > 0 and (last is None or datetime.now(timezone.utc) - last >= timedelta(hours=hours)):
+                _mark("last_test")
+                enqueue("test_streams", "enabled")
+        except Exception:
+            log.exception("scheduler tick failed")
+        time.sleep(60)
+
+
+def start() -> None:
+    threading.Thread(target=_worker, name="jobs", daemon=True).start()
+    threading.Thread(target=_scheduler, name="scheduler", daemon=True).start()

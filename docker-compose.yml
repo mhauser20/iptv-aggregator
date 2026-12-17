@@ -1,0 +1,12 @@
+services:
+  iptv-aggregator:
+    build: .
+    container_name: iptv-aggregator
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=America/New_York
+      # - ADMIN_PASSWORD=change-me   # protects the web UI (user: admin)

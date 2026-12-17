@@ -1,0 +1,353 @@
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function api(path, opts = {}) {
+  const o = { ...opts, headers: { ...(opts.headers || {}) } };
+  if (o.body && !(o.body instanceof FormData)) {
+    o.headers["Content-Type"] = "application/json";
+    o.body = JSON.stringify(o.body);
+  }
+  const r = await fetch(path, o);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch {}
+    alert(`Error: ${msg}`);
+    throw new Error(msg);
+  }
+  return r.json();
+}
+const post = (p, body = {}) => api(p, { method: "POST", body });
+const put = (p, body) => api(p, { method: "PUT", body });
+const del = (p) => api(p, { method: "DELETE" });
+const debounce = (fn, ms = 300) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const ago = (iso) => {
+  if (!iso) return "never";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+};
+const res = (h) => !h ? "" : h >= 2000 ? "4K" : h >= 1000 ? "1080p" : h >= 700 ? "720p" : `${h}p`;
+
+// ------------------------------------------------------------ tabs
+const loaders = {};
+$$("#tabs a").forEach((a) => a.addEventListener("click", () => showTab(a.dataset.tab)));
+function showTab(name) {
+  $$("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
+  $$(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${name}`));
+  location.hash = name;
+  loaders[name]?.();
+}
+
+// ------------------------------------------------------------ dashboard / status
+let lastJob = null;
+async function refreshStatus() {
+  let st;
+  try { st = await (await fetch("/api/status")).json(); } catch { return; }
+  const c = st.counts;
+  $("#stats").innerHTML = [
+    ["Sources", c.sources], ["Streams", c.streams], ["Working streams", c.streams_ok],
+    ["Dead streams", c.streams_dead], ["Merged channels", c.channels],
+    ["In playlist", c.channels_enabled], ["With guide", c.channels_with_epg],
+  ].map(([l, n]) => `<div class="card"><div class="n">${(n ?? 0).toLocaleString()}</div><div class="l">${l}</div></div>`).join("");
+  $("#url-playlist").value = st.urls.playlist;
+  $("#url-epg").value = st.urls.epg;
+  $("#joblog").textContent = [...st.job.log].reverse().join("\n");
+  const p = st.probe;
+  let txt = st.job.current ? `Working: ${st.job.current.replace("_", " ")}` : "Idle";
+  if (p.running) txt += ` — tested ${p.done}/${p.total} (${p.ok} ok, ${p.dead} dead)`;
+  if (st.job.pending.length > 1) txt += ` · ${st.job.pending.length - 1} queued`;
+  $("#jobstatus").textContent = txt;
+  // when a job finishes, reload whatever tab is open
+  if (lastJob && !st.job.current) loaders[location.hash.slice(1) || "dashboard"]?.(true);
+  lastJob = st.job.current;
+}
+setInterval(refreshStatus, 3000);
+loaders.dashboard = refreshStatus;
+$$("[data-copy]").forEach((b) => b.addEventListener("click", () => {
+  const i = $("#" + b.dataset.copy); i.select(); navigator.clipboard?.writeText(i.value);
+  b.textContent = "Copied"; setTimeout(() => (b.textContent = "Copy"), 1200);
+}));
+$("#btn-refresh-all").onclick = () => post("/api/jobs/refresh_all").then(refreshStatus);
+$("#btn-test-enabled").onclick = () => post("/api/jobs/test_streams?scope=enabled").then(refreshStatus);
+$("#btn-test-untested").onclick = () => post("/api/jobs/test_streams?scope=untested").then(refreshStatus);
+$("#btn-rebuild").onclick = () => post("/api/jobs/rebuild").then(refreshStatus);
+
+// ------------------------------------------------------------ sources
+loaders.sources = async () => {
+  const rows = await api("/api/sources");
+  $("#sources-table").innerHTML = `<tr><th>Name</th><th>Type</th><th>Streams</th><th>Priority</th><th>Max conn.</th><th>Last refresh</th><th></th></tr>` +
+    rows.map((s) => `<tr class="${s.enabled ? "" : "off"}">
+      <td>${esc(s.name)}${s.last_error ? `<div class="err">${esc(s.last_error)}</div>` : ""}</td>
+      <td>${s.type === "xtream" ? "Xtream" : "M3U"}</td><td>${s.stream_count}</td><td>${s.priority}</td>
+      <td>${s.max_connections}</td><td>${ago(s.last_refresh)}</td>
+      <td><button class="small" data-act="refresh" data-id="${s.id}">Refresh</button>
+          <button class="small" data-act="edit" data-id="${s.id}">Edit</button>
+          <button class="small danger" data-act="delete" data-id="${s.id}">Delete</button></td></tr>`).join("");
+  $("#sources-table").onclick = async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    const id = b.dataset.id;
+    if (b.dataset.act === "refresh") await post(`/api/sources/${id}/refresh`);
+    if (b.dataset.act === "delete" && confirm("Delete this source and its streams?")) { await del(`/api/sources/${id}`); loaders.sources(); }
+    if (b.dataset.act === "edit") fillSourceForm(rows.find((r) => r.id == id));
+    refreshStatus();
+  };
+};
+function fillSourceForm(s) {
+  const f = $("#source-form");
+  f.reset();
+  $("#source-form-title").textContent = s ? `Edit ${s.name}` : "Add source";
+  if (s) for (const el of f.elements) {
+    if (!el.name || !(el.name in s)) continue;
+    if (el.type === "checkbox") el.checked = !!s[el.name]; else el.value = s[el.name] ?? "";
+  }
+  f.elements.id.value = s ? s.id : "";
+  toggleXt();
+}
+function toggleXt() { const xt = $("#source-form").elements.type.value === "xtream"; $$("#source-form .xt").forEach((e) => (e.style.display = xt ? "" : "none")); }
+$("#source-form").elements.type.addEventListener("change", toggleXt);
+$("#source-form-reset").onclick = () => fillSourceForm(null);
+$("#source-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target, d = {};
+  for (const el of f.elements) {
+    if (!el.name || el.name === "id") continue;
+    d[el.name] = el.type === "checkbox" ? (el.checked ? 1 : 0) : el.type === "number" ? Number(el.value) : el.value.trim();
+  }
+  if (f.elements.id.value) await put(`/api/sources/${f.elements.id.value}`, d); else await post("/api/sources", d);
+  fillSourceForm(null); loaders.sources(); refreshStatus();
+};
+$("#upload-form").onsubmit = async (e) => {
+  e.preventDefault();
+  await api("/api/sources/upload", { method: "POST", body: new FormData(e.target) });
+  e.target.reset(); loaders.sources();
+};
+toggleXt();
+
+// ------------------------------------------------------------ categories
+let groupRows = [];
+loaders.groups = async () => {
+  const srcs = await api("/api/sources");
+  const sel = $("#groups-source"), cur = sel.value;
+  sel.innerHTML = `<option value="">All sources</option>` + srcs.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
+  sel.value = cur;
+  await loadGroups();
+  const fl = await api("/api/filters");
+  $("#filters").innerHTML = fl.map((f) => `<li><code>${esc(f.pattern)}</code> <button class="small danger" data-id="${f.id}">Remove</button></li>`).join("") || `<li class="muted">No filters</li>`;
+};
+async function loadGroups() {
+  const p = new URLSearchParams({ search: $("#groups-search").value });
+  if ($("#groups-source").value) p.set("source_id", $("#groups-source").value);
+  groupRows = await api(`/api/groups?${p}`);
+  $("#groups-table").innerHTML = `<tr><th></th><th>Category</th><th>Source</th><th>Streams</th></tr>` +
+    groupRows.map((g) => `<tr class="${g.enabled ? "" : "off"}"><td><input type="checkbox" data-id="${g.id}" ${g.enabled ? "checked" : ""}></td>
+      <td>${esc(g.name || "(no category)")}</td><td class="muted">${esc(g.source_name)}</td><td>${g.stream_count}</td></tr>`).join("");
+}
+$("#groups-table").onchange = async (e) => {
+  const cb = e.target; if (!cb.dataset.id) return;
+  await post("/api/groups/bulk", { ids: [cb.dataset.id], enabled: cb.checked });
+  cb.closest("tr").classList.toggle("off", !cb.checked);
+};
+$("#groups-search").oninput = debounce(loadGroups);
+$("#groups-source").onchange = loadGroups;
+$("#groups-all-on").onclick = async () => { await post("/api/groups/bulk", { ids: groupRows.map((g) => g.id), enabled: true }); loadGroups(); };
+$("#groups-all-off").onclick = async () => { await post("/api/groups/bulk", { ids: groupRows.map((g) => g.id), enabled: false }); loadGroups(); };
+$("#filter-add").onclick = async () => { const v = $("#filter-pattern").value.trim(); if (!v) return; await post("/api/filters", { pattern: v }); $("#filter-pattern").value = ""; loaders.groups(); };
+$("#filters").onclick = async (e) => { const b = e.target.closest("button"); if (b) { await del(`/api/filters/${b.dataset.id}`); loaders.groups(); } };
+
+// ------------------------------------------------------------ channels
+const chState = { page: 1, size: 100, selected: new Set() };
+loaders.channels = async (quiet) => {
+  if (!quiet) {
+    const gs = await api("/api/channel-groups");
+    const sel = $("#ch-group"), cur = sel.value;
+    sel.innerHTML = `<option value="">All groups</option>` + gs.map((g) => `<option value="${esc(g.name)}">${esc(g.name || "(none)")} (${g.enabled}/${g.count})</option>`).join("");
+    sel.value = cur;
+  }
+  const p = new URLSearchParams({
+    search: $("#ch-search").value, group: $("#ch-group").value, enabled: $("#ch-enabled").value,
+    health: $("#ch-health").value, epg: $("#ch-epg").value, page: chState.page, size: chState.size,
+  });
+  const data = await api(`/api/channels?${p}`);
+  const pages = Math.max(1, Math.ceil(data.total / data.size));
+  $("#ch-count").textContent = `${data.total.toLocaleString()} channels`;
+  $("#ch-page").textContent = `${data.page} / ${pages}`;
+  chState.pages = pages;
+  $("#channels-table").innerHTML = `<tr><th><input type="checkbox" id="ch-all"></th><th>#</th><th></th><th>Name</th><th>Group</th><th>Streams</th><th>Best</th><th>Guide</th><th>On</th></tr>` +
+    data.items.map((c) => {
+      const health = c.ok_count ? `<span class="pill ok">${c.ok_count} ok</span>` : c.dead_count === c.stream_count ? `<span class="pill dead">dead</span>` : `<span class="pill">untested</span>`;
+      const best = c.best_height ? `${res(c.best_height)}${c.best_fps ? ` · ${Math.round(c.best_fps)}fps` : ""}` : "";
+      return `<tr class="${c.enabled ? "" : "off"}" data-id="${c.id}">
+        <td><input type="checkbox" class="sel" data-id="${c.id}" ${chState.selected.has(c.id) ? "checked" : ""}></td>
+        <td class="${c.number ? "" : "muted"}" title="${c.number ? "fixed number" : "automatic number"}">${c.out_number ?? c.number ?? ""}</td>
+        <td>${c.logo ? `<img class="logo" loading="lazy" src="${esc(c.logo)}" onerror="this.style.visibility='hidden'">` : ""}</td>
+        <td><a class="link" data-open="${c.id}">${esc(c.name)}</a></td>
+        <td class="muted">${esc(c.group_title)}</td>
+        <td>${c.stream_count} ${health}</td><td>${best}</td>
+        <td>${c.epg_channel_id ? `<span class="pill ok" title="${esc(c.epg_channel_id)}">yes</span>` : `<span class="pill warn">none</span>`}</td>
+        <td><input type="checkbox" class="en" data-id="${c.id}" ${c.enabled ? "checked" : ""}></td></tr>`;
+    }).join("");
+};
+const reloadChannels = debounce(() => { chState.page = 1; loaders.channels(true); });
+["#ch-search"].forEach((s) => ($(s).oninput = reloadChannels));
+["#ch-group", "#ch-enabled", "#ch-health", "#ch-epg"].forEach((s) => ($(s).onchange = () => { chState.page = 1; loaders.channels(true); }));
+$("#ch-prev").onclick = () => { if (chState.page > 1) { chState.page--; loaders.channels(true); } };
+$("#ch-next").onclick = () => { if (chState.page < chState.pages) { chState.page++; loaders.channels(true); } };
+$("#channels-table").onclick = (e) => {
+  const a = e.target.closest("[data-open]"); if (a) openChannel(+a.dataset.open);
+};
+$("#channels-table").onchange = async (e) => {
+  const t = e.target;
+  if (t.id === "ch-all") { $$("#channels-table .sel").forEach((cb) => { cb.checked = t.checked; chState.selected[t.checked ? "add" : "delete"](+cb.dataset.id); }); return; }
+  if (t.classList.contains("sel")) chState.selected[t.checked ? "add" : "delete"](+t.dataset.id);
+  if (t.classList.contains("en")) { await put(`/api/channels/${t.dataset.id}`, { enabled: t.checked }); t.closest("tr").classList.toggle("off", !t.checked); }
+};
+async function bulk(body) { await post("/api/channels/bulk", { ids: [...chState.selected], ...body }); chState.selected.clear(); loaders.channels(); }
+$("#ch-enable").onclick = () => bulk({ enabled: true });
+$("#ch-disable").onclick = () => bulk({ enabled: false });
+$("#ch-setgroup").onclick = () => { const g = prompt("Group name for selected channels:"); if (g) bulk({ group_title: g }); };
+$("#ch-merge").onclick = async () => {
+  const ids = [...chState.selected];
+  if (ids.length < 2) return alert("Select two or more channels to merge.");
+  if (!confirm(`Merge ${ids.length} channels into one? The first selected keeps its name and settings.`)) return;
+  await post(`/api/channels/${ids[0]}/merge`, { ids: ids.slice(1) });
+  chState.selected.clear(); loaders.channels();
+};
+
+async function openChannel(id) {
+  const c = await api(`/api/channels/${id}`);
+  const dlg = $("#ch-dialog");
+  const epgNames = c.epg ? JSON.parse(c.epg.display_names || "[]").join(", ") : "";
+  $("#ch-detail").innerHTML = `
+    <div class="detail-head">${c.logo ? `<img src="${esc(c.logo)}">` : ""}<div><h2>${esc(c.name)}</h2>
+      <div class="muted">Matched as: ${esc(c.auto_name)} · ${c.streams.length} streams</div></div></div>
+    <form class="form" id="ch-form">
+      <label>Name <input name="name" value="${esc(c.name)}"></label>
+      <label>Group <input name="group_title" value="${esc(c.group_title)}"></label>
+      <label>Logo URL <input name="logo" value="${esc(c.logo)}"></label>
+      <label>Channel number (blank = auto) <input name="number" type="number" value="${c.number ?? ""}"></label>
+      <label class="check"><input type="checkbox" name="enabled" ${c.enabled ? "checked" : ""}> In playlist</label>
+      <div class="span2"><button type="submit">Save</button> <button type="button" id="ch-test">Test all streams</button>
+        <span class="muted">Clearing name, group or logo returns to the automatic value.</span></div>
+    </form>
+    <h3>Guide</h3>
+    <div>${c.epg_channel_id ? `<span class="pill ok">${esc(c.epg_channel_id)}</span> ${esc(epgNames)} <span class="muted">from ${esc(c.epg?.source_name || "")}${c.epg_manual ? " (manual)" : " (auto)"}</span>` : `<span class="pill warn">no guide</span>`}
+      ${c.epg_manual ? `<button class="small" id="epg-auto">Back to automatic</button>` : ""}
+      <button class="small" id="epg-none">No guide</button></div>
+    <input id="epg-search" placeholder="Search guide channels to assign…" style="margin-top:8px;width:100%">
+    <div class="epg-results" id="epg-results" hidden></div>
+    <h3>Streams (best first)</h3>
+    <table class="grid"><tr><th>Source</th><th>Original name</th><th>Status</th><th>Video</th><th>Checked</th><th></th></tr>
+    ${c.streams.map((s, i) => `<tr>
+      <td>${esc(s.source_name)}${i === 0 ? ' <span class="pill ok">plays</span>' : ""}${s.preference ? ' <span class="pill warn">preferred</span>' : ""}${s.pinned_channel_id ? ' <span class="pill">pinned</span>' : ""}</td>
+      <td>${esc(s.name)}<div class="muted">${esc(s.group_title)}</div></td>
+      <td><span class="pill ${s.status === "ok" ? "ok" : s.status === "dead" ? "dead" : ""}">${s.status}</span>${s.check_error ? `<div class="err">${esc(s.check_error)}</div>` : ""}</td>
+      <td>${s.height ? `${s.width}×${s.height}${s.fps ? ` @ ${s.fps}` : ""}<div class="muted">${esc(s.vcodec || "")} ${esc(s.acodec || "")}${s.bitrate ? ` · ${(s.bitrate / 1e6).toFixed(1)} Mb/s` : ""}</div>` : ""}</td>
+      <td class="muted">${ago(s.checked_at)}</td>
+      <td><button class="small" data-sact="test" data-sid="${s.id}">Test</button>
+        <button class="small" data-sact="prefer" data-sid="${s.id}" data-p="${s.preference ? 0 : 1}">${s.preference ? "Unprefer" : "Prefer"}</button>
+        <button class="small" data-sact="detach" data-sid="${s.id}">Split out</button>
+        ${s.pinned_channel_id ? `<button class="small" data-sact="unpin" data-sid="${s.id}">Unpin</button>` : ""}</td></tr>`).join("")}
+    </table>`;
+  if (!dlg.open) dlg.showModal();
+
+  $("#ch-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    await put(`/api/channels/${id}`, { name: f.name.value.trim(), group_title: f.group_title.value.trim(), logo: f.logo.value.trim(), number: f.number.value, enabled: f.enabled.checked });
+    dlg.close(); loaders.channels();
+  };
+  $("#ch-test").onclick = async () => { await post(`/api/channels/${id}/test`); refreshStatus(); setTimeout(() => openChannel(id), 4000); };
+  $("#epg-none").onclick = async () => { await put(`/api/channels/${id}`, { epg_channel_id: null }); setTimeout(() => openChannel(id), 800); };
+  const autoBtn = $("#epg-auto");
+  if (autoBtn) autoBtn.onclick = async () => { await put(`/api/channels/${id}`, { epg_channel_id: null, epg_auto: true }); setTimeout(() => openChannel(id), 1500); };
+  const box = $("#epg-results");
+  $("#epg-search").oninput = debounce(async (e) => {
+    const v = e.target.value.trim(); if (!v) { box.hidden = true; return; }
+    const r = await api(`/api/epg-channels?search=${encodeURIComponent(v)}`);
+    box.hidden = false;
+    box.innerHTML = r.map((x) => `<div data-src="${x.epg_source_id}" data-xid="${esc(x.xml_id)}"><b>${esc(x.xml_id)}</b> ${esc(JSON.parse(x.display_names).join(", "))} <span class="muted">· ${esc(x.source_name)}</span></div>`).join("") || `<div class="muted">No matches</div>`;
+  });
+  box.onclick = async (e) => {
+    const d = e.target.closest("[data-xid]"); if (!d) return;
+    await put(`/api/channels/${id}`, { epg_source_id: +d.dataset.src, epg_channel_id: d.dataset.xid });
+    setTimeout(() => openChannel(id), 800);
+  };
+  $("#ch-detail table").onclick = async (e) => {
+    const b = e.target.closest("[data-sact]"); if (!b) return;
+    const sid = b.dataset.sid;
+    if (b.dataset.sact === "test") { b.textContent = "…"; await post(`/api/streams/${sid}/test`); openChannel(id); }
+    if (b.dataset.sact === "prefer") { await post(`/api/streams/${sid}/prefer`, { preference: +b.dataset.p }); openChannel(id); }
+    if (b.dataset.sact === "unpin") { await post(`/api/streams/${sid}/unpin`); setTimeout(() => openChannel(id), 1500); }
+    if (b.dataset.sact === "detach") {
+      const name = prompt("Name for the new channel (blank = automatic):", "");
+      if (name === null) return;
+      const r = await post(`/api/streams/${sid}/detach`, { name: name || null });
+      openChannel(r.channel_id);
+    }
+  };
+}
+
+// ------------------------------------------------------------ EPG
+loaders.epg = async () => {
+  const rows = await api("/api/epg-sources");
+  $("#epg-table").innerHTML = `<tr><th>Name</th><th>URL</th><th>Channels</th><th>Programmes</th><th>Priority</th><th>Last refresh</th><th>On</th><th></th></tr>` +
+    rows.map((e) => `<tr class="${e.enabled ? "" : "off"}">
+      <td>${esc(e.name)}${e.origin_source_id ? ' <span class="pill">provider</span>' : ""}${e.last_error ? `<div class="err">${esc(e.last_error)}</div>` : ""}</td>
+      <td class="muted" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.url)}</td>
+      <td>${e.channel_count}</td><td>${e.programme_count.toLocaleString()}</td>
+      <td><input type="number" value="${e.priority}" data-prio="${e.id}" style="width:64px"></td>
+      <td>${ago(e.last_refresh)}</td>
+      <td><input type="checkbox" data-en="${e.id}" ${e.enabled ? "checked" : ""}></td>
+      <td><button class="small" data-act="refresh" data-id="${e.id}">Refresh</button>
+          <button class="small danger" data-act="delete" data-id="${e.id}">Delete</button></td></tr>`).join("");
+};
+$("#epg-table").onclick = async (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.act === "refresh") await post(`/api/epg-sources/${b.dataset.id}/refresh`);
+  if (b.dataset.act === "delete" && confirm("Delete this guide source?")) { await del(`/api/epg-sources/${b.dataset.id}`); loaders.epg(); }
+  refreshStatus();
+};
+$("#epg-table").onchange = async (e) => {
+  const t = e.target;
+  if (t.dataset.en) await put(`/api/epg-sources/${t.dataset.en}`, { enabled: t.checked ? 1 : 0 });
+  if (t.dataset.prio) await put(`/api/epg-sources/${t.dataset.prio}`, { priority: +t.value });
+};
+$("#epg-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  await post("/api/epg-sources", { name: f.name.value, url: f.url.value, priority: +f.priority.value, refresh_hours: +f.refresh_hours.value });
+  f.reset(); loaders.epg(); refreshStatus();
+};
+
+// ------------------------------------------------------------ settings
+loaders.settings = async (quiet) => {
+  if (quiet) return;
+  const s = await api("/api/settings");
+  const f = $("#settings-form");
+  for (const el of f.elements) {
+    if (!el.name || !(el.name in s)) continue;
+    if (el.type === "checkbox") el.checked = !!s[el.name]; else el.value = s[el.name] ?? "";
+  }
+};
+$("#settings-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const d = {};
+  for (const el of e.target.elements) {
+    if (!el.name) continue;
+    d[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value.trim();
+  }
+  await put("/api/settings", d);
+  loaders.settings(); refreshStatus();
+};
+$("#gen-token").onclick = async () => {
+  if (!confirm("Generate a new token? You will need to update the playlist link in IPTV Deck.")) return;
+  await put("/api/settings", { output_token: "generate" }); loaders.settings(); refreshStatus();
+};
+
+// ------------------------------------------------------------ boot
+showTab(location.hash.slice(1) || "dashboard");
+refreshStatus();
