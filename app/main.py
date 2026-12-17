@@ -726,6 +726,11 @@ def put_settings(data: dict = Body(...)):
         elif key:  # empty keeps the stored key
             data["ai_api_key"] = key
     data.pop("ai_api_key_set", None)
+    # a different model or server has its own context window: forget the learned one
+    cur = db.get_settings()
+    if any(k in data and data[k] != cur.get(k) for k in ("ai_provider", "ai_model", "ai_base_url")) \
+            and data.get("ai_context_tokens", cur["ai_context_tokens"]) == cur["ai_context_tokens"]:
+        data["ai_context_tokens"] = 0
     ai_only = all(k.startswith("ai_") for k in data)
     db.set_settings(data)
     if ai_only:  # AI settings don't touch the playlist
