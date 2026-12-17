@@ -348,6 +348,89 @@ $("#gen-token").onclick = async () => {
   await put("/api/settings", { output_token: "generate" }); loaders.settings(); refreshStatus();
 };
 
+// ------------------------------------------------------------ updates
+let updPolling = null, updStartCommit = null;
+const short = (c) => (c || "").slice(0, 7);
+const HOWTO = {
+  setup_needed: "One-time setup: in the LXC console run <code>bash /opt/iptv-aggregator/deploy/install-lxc.sh update</code>. After that, updates install from this button.",
+  docker: "Docker install: run <code>git pull && docker compose up -d --build</code> in the folder with docker-compose.yml.",
+  manual: "This copy isn't a git checkout, so it can't update itself. Reinstall from GitHub to get the Update button.",
+};
+function renderUpdate(u) {
+  const { local: l, check: c, progress: p } = u;
+  $("#upd-version").innerHTML = `Running version <b>${esc(l.version)}</b>` +
+    (l.commit ? `, commit <code>${esc(short(l.commit))}</code> on <b>${esc(l.branch || "detached")}</b>` +
+      (l.committed ? ` (${esc(ago(l.committed))})` : "") : "");
+  let summary = "";
+  if (!c) summary = "Not checked yet. Click Check now.";
+  else if (c.error) summary = c.error;
+  else if (c.available) summary = `${c.behind} new change${c.behind === 1 ? "" : "s"} on GitHub (checked ${ago(c.checked)}):`;
+  else summary = `Up to date (checked ${ago(c.checked)}).`;
+  $("#upd-summary").textContent = summary;
+  $("#upd-commits").innerHTML = (c?.commits || []).map((x) => `<li><code>${esc(x.sha)}</code>${esc(x.message)}</li>`).join("");
+  const busy = ["running", "requested"].includes(p.state);
+  $("#upd-install").hidden = !(l.mode === "button" && (c?.available || busy || p.state === "stuck"));
+  $("#upd-install").disabled = busy;
+  $("#upd-install").textContent = busy ? "Updating…" : "Update now";
+  $("#upd-howto").hidden = !HOWTO[l.mode];
+  $("#upd-howto").innerHTML = HOWTO[l.mode] || "";
+  const showLog = busy || ["failed", "stuck"].includes(p.state) || (updStartCommit && p.log);
+  $("#upd-log").hidden = !showLog;
+  $("#upd-log").textContent = [p.message && `${p.state}: ${p.message}`, p.log].filter(Boolean).join("\n\n");
+  $("#update-badge").hidden = !(c?.available || busy);
+  $("#update-badge").textContent = busy ? "Updating…" : "Update available";
+  return busy;
+}
+async function loadUpdate(path = "/api/update", method = "GET") {
+  const r = await fetch(path, { method });
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch {}
+    throw new Error(msg);
+  }
+  const u = await r.json();
+  if (renderUpdate(u)) pollUpdate();
+  return u;
+}
+function pollUpdate() {
+  if (updPolling) return;
+  updPolling = setInterval(async () => {
+    let u;
+    try { u = await (await fetch("/api/update")).json(); } catch { return; }  // restarting
+    const busy = renderUpdate(u);
+    if (busy) return;
+    clearInterval(updPolling); updPolling = null;
+    if (u.progress.state === "done" && updStartCommit && u.local.commit !== updStartCommit) {
+      $("#upd-summary").textContent = "Updated. Waiting for the app to restart…";
+      await waitForRestart();
+      location.reload();
+    }
+  }, 2000);
+}
+async function waitForRestart() {
+  await new Promise((r) => setTimeout(r, 4000));
+  for (let i = 0; i < 60; i++) {
+    try { if ((await fetch("/healthz")).ok) return; } catch {}
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+$("#update-badge").onclick = () => { showTab("settings"); $("#updates").scrollIntoView(); };
+$("#upd-check").onclick = async () => {
+  $("#upd-check").disabled = true;
+  try { await loadUpdate("/api/update/check", "POST"); } catch (e) { $("#upd-summary").textContent = e.message; }
+  $("#upd-check").disabled = false;
+};
+$("#upd-install").onclick = async () => {
+  if (!confirm("Install the update now? The app restarts for a few seconds; your settings, sources and channels are kept. A stream test or refresh in progress starts again after the restart.")) return;
+  try {
+    const u = await loadUpdate("/api/update", "POST");
+    updStartCommit = u.local.commit;
+  } catch (e) { alert(`Error: ${e.message}`); }
+};
+const _settingsLoader = loaders.settings;
+loaders.settings = async (quiet) => { await _settingsLoader(quiet); if (!quiet) loadUpdate().catch(() => {}); };
+
 // ------------------------------------------------------------ boot
 showTab(location.hash.slice(1) || "dashboard");
 refreshStatus();
+if (location.hash.slice(1) !== "settings") loadUpdate().catch(() => {});

@@ -145,6 +145,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "epg_days_past": 1,
     "epg_days_future": 7,
     "number_start": 1,
+    # look on GitHub for a newer version when the web UI opens (cached for an hour)
+    "update_check": True,
 }
 
 

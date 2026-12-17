@@ -18,6 +18,7 @@
     <a data-tab="settings">Settings</a>
   </nav>
   <div id="jobstatus"></div>
+  <a id="update-badge" hidden title="Open Settings to install it">Update available</a>
 </header>
 
 <main>
@@ -167,6 +168,7 @@
       <label class="check"><input type="checkbox" name="strip_country_prefix"> Ignore country prefixes like "US:" when matching</label>
       <label class="check"><input type="checkbox" name="hide_dead_channels"> Leave out channels whose streams all failed</label>
       <label class="check"><input type="checkbox" name="new_channels_enabled"> New channels start enabled</label>
+      <label class="check"><input type="checkbox" name="update_check"> Check GitHub for updates when this page opens</label>
       <label>Test streams every (hours, 0 = off) <input name="test_interval_hours" type="number" step="1"></label>
       <label>Parallel tests <input name="test_workers" type="number" min="1"></label>
       <label>Test timeout (s) <input name="test_timeout_seconds" type="number" min="5"></label>
@@ -183,6 +185,18 @@
       <p><b>Proxy</b>: video flows through this server, which switches to the next source if one drops. Uses your server's bandwidth.</p>
       <p><b>Direct</b>: the playlist holds the provider links themselves; the player works even if this server is down, but no failover.</p>
     </div>
+  </div>
+  <div class="panel" id="updates">
+    <h2>Updates</h2>
+    <p id="upd-version"></p>
+    <p id="upd-summary" class="hint"></p>
+    <ul id="upd-commits"></ul>
+    <div class="toolbar">
+      <button id="upd-check">Check now</button>
+      <button id="upd-install" class="primary" hidden>Update now</button>
+    </div>
+    <p id="upd-howto" class="hint" hidden></p>
+    <pre id="upd-log" hidden></pre>
   </div>
 </section>
 </main>

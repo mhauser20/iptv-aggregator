@@ -2,7 +2,7 @@
 # Install or update IPTV Aggregator inside a Debian 12/13 or Ubuntu 22.04+ LXC (or VM).
 # Run as root inside the container:
 #   bash install-lxc.sh            # installs from the current checkout, or clones REPO_URL
-#   bash install-lxc.sh update     # git pull + restart
+#   bash install-lxc.sh update     # git pull + restart (same as the Update button in the web UI)
 set -euo pipefail
 
 APP_DIR=/opt/iptv-aggregator
@@ -13,10 +13,7 @@ PORT=${PORT:-8080}
 if [[ $EUID -ne 0 ]]; then echo "Run as root"; exit 1; fi
 
 if [[ "${1:-}" == "update" ]]; then
-  git -C "$APP_DIR" pull --ff-only
-  "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements.txt"
-  systemctl restart iptv-aggregator
-  echo "Updated."; exit 0
+  exec bash "$APP_DIR/deploy/self-update.sh"
 fi
 
 echo "==> Installing packages"
@@ -51,9 +48,11 @@ ENV
   chmod 600 /etc/iptv-aggregator.env
 fi
 
-install -m 644 "$APP_DIR/deploy/iptv-aggregator.service" /etc/systemd/system/iptv-aggregator.service
+for unit in iptv-aggregator.service iptv-aggregator-update.service iptv-aggregator-update.path; do
+  install -m 644 "$APP_DIR/deploy/$unit" "/etc/systemd/system/$unit"
+done
 systemctl daemon-reload
-systemctl enable --now iptv-aggregator
+systemctl enable --now iptv-aggregator iptv-aggregator-update.path
 sleep 2
 systemctl --no-pager --lines=0 status iptv-aggregator || true
 

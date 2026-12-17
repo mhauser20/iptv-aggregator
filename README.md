@@ -51,7 +51,8 @@ bash deploy/install-lxc.sh
 ```
 
 That installs Python, ffmpeg and a systemd service on port 8080, with data in
-`/var/lib/iptv-aggregator`. Update later with `bash /opt/iptv-aggregator/deploy/install-lxc.sh update`.
+`/var/lib/iptv-aggregator`. Update later from the web UI (Settings → Updates → **Update now**) or with
+`bash /opt/iptv-aggregator/deploy/install-lxc.sh update`.
 Logs: `journalctl -u iptv-aggregator -f`. Settings (port, admin password): `/etc/iptv-aggregator.env`.
 
 ### Restarts, updates and backups
@@ -65,6 +66,15 @@ starts with it.
 Work that a restart cuts off picks up again on its own: a stream test run that was going starts
 again shortly after boot, and a source whose first refresh never finished is refreshed. A manual
 "Refresh all" or "Test all" clicked just before a restart is not repeated; the schedule catches up.
+
+**Updating from the web UI.** The header shows **Update available** when GitHub has newer commits on
+the branch you installed from; Settings → Updates lists them. **Update now** pulls the code, installs
+Python packages and restarts the service (a few seconds); the page reloads on the new version. Your data
+is never touched. The service runs as an unprivileged user, so the button only drops a request file in
+`/var/lib/iptv-aggregator`; a root systemd unit (`iptv-aggregator-update.path`) picks it up and runs
+`deploy/self-update.sh`. Installs from before this feature need one console update
+(`install-lxc.sh update`) to install that unit; the UI shows the command until then. Turn the automatic
+check off in Settings if you don't want the app to contact GitHub.
 
 What lives where:
 
@@ -83,7 +93,8 @@ paths above while the service is stopped (`systemctl stop iptv-aggregator`).
 docker compose up -d --build
 ```
 
-Data lives in `./data`. Open `http://<host>:8080`.
+Data lives in `./data`. Open `http://<host>:8080`. To update, run `git pull && docker compose up -d --build`
+(the in-app Update button is for the LXC install).
 
 ## Add it to IPTV Deck
 
