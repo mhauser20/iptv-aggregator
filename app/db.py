@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS channels (
     epg_source_id INTEGER,
     epg_channel_id TEXT,
     epg_manual INTEGER DEFAULT 0,
+    epg_match TEXT,  -- how auto_match found the guide: tvg | name | loose
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -133,6 +134,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "base_url": "",
     "output_token": "",
     "merge_by_tvg_id": True,
+    # merge channels whose guide match is the same guide channel
+    "merge_by_epg": True,
     "strip_country_prefix": True,
     "hide_dead_channels": False,
     "new_channels_enabled": True,
@@ -165,8 +168,19 @@ def close_thread_connection() -> None:
         _local.conn = None
 
 
+# columns added after the first release: (table, column, definition)
+_ADDED_COLUMNS = [
+    ("channels", "epg_match", "TEXT"),
+]
+
+
 def init() -> None:
-    connect().executescript(SCHEMA)
+    conn = connect()
+    conn.executescript(SCHEMA)
+    for table, column, definition in _ADDED_COLUMNS:
+        have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
 def q(sql: str, params: tuple | list | dict = ()) -> list[dict]:
