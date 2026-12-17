@@ -14,7 +14,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, config, db, epg, jobs, merge, output, probe
+from . import __version__, config, db, epg, jobs, merge, output, probe, updates
 from .parsers import DEFAULT_UA
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -518,6 +518,32 @@ def put_settings(data: dict = Body(...)):
     db.set_settings(data)
     jobs.enqueue("rebuild")
     return get_settings()
+
+
+# ---------------------------------------------------------------- updates
+
+@app.get("/api/update")
+def update_info():
+    """Running version, the last check (running one if due and enabled) and update progress."""
+    check = updates.cached_check()
+    if check is None and db.setting("update_check"):
+        check = updates.check()
+    return {"local": updates.local(), "check": check, "progress": updates.progress()}
+
+
+@app.post("/api/update/check")
+def update_check():
+    updates.check(force=True)
+    return update_info()
+
+
+@app.post("/api/update")
+def update_start():
+    try:
+        updates.request()
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return update_info()
 
 
 # ---------------------------------------------------------------- outputs for the player

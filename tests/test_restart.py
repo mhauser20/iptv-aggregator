@@ -52,7 +52,7 @@ def test_everything_survives_restart(server, fresh_data_dir):
             "output_mode": "direct", "base_url": "http://192.168.1.50:8080", "merge_by_tvg_id": False,
             "strip_country_prefix": False, "hide_dead_channels": True, "new_channels_enabled": False,
             "test_interval_hours": 6, "test_workers": 2, "test_timeout_seconds": 10,
-            "epg_days_past": 0, "epg_days_future": 3, "number_start": 100,
+            "epg_days_past": 0, "epg_days_future": 3, "number_start": 100, "update_check": False,
         })
         client.put("/api/settings", json={"output_token": "generate"})
         token = client.get("/api/settings").json()["output_token"]
@@ -90,6 +90,7 @@ def test_everything_survives_restart(server, fresh_data_dir):
     assert after == before
     s = after["settings"]
     assert s["output_mode"] == "direct" and s["number_start"] == 100 and s["output_token"] == token
+    assert s["update_check"] is False
     names = {c["name"]: c for c in after["channels"]}
     assert names["CNN International"]["number"] == 7
     assert not [c for n, c in names.items() if "BBC" in n][0]["enabled"]
