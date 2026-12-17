@@ -134,7 +134,9 @@ loaders.groups = async () => {
   const sel = $("#groups-source"), cur = sel.value;
   sel.innerHTML = `<option value="">All sources</option>` + srcs.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
   sel.value = cur;
+  $("#rule-source").innerHTML = `<option value="">any source</option>` + srcs.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
   await loadGroups();
+  await loadCategoryTools();
   const fl = await api("/api/filters");
   $("#filters").innerHTML = fl.map((f) => `<li><code>${esc(f.pattern)}</code> <button class="small danger" data-id="${f.id}">Remove</button></li>`).join("") || `<li class="muted">No filters</li>`;
 };
@@ -142,10 +144,62 @@ async function loadGroups() {
   const p = new URLSearchParams({ search: $("#groups-search").value });
   if ($("#groups-source").value) p.set("source_id", $("#groups-source").value);
   groupRows = await api(`/api/groups?${p}`);
-  $("#groups-table").innerHTML = `<tr><th></th><th>Category</th><th>Source</th><th>Streams</th></tr>` +
+  $("#groups-table").innerHTML = `<tr><th></th><th>Category</th><th>Source</th><th>Streams</th><th>In playlist as</th></tr>` +
     groupRows.map((g) => `<tr class="${g.enabled ? "" : "off"}"><td><input type="checkbox" data-id="${g.id}" ${g.enabled ? "checked" : ""}></td>
-      <td>${esc(g.name || "(no category)")}</td><td class="muted">${esc(g.source_name)}</td><td>${g.stream_count}</td></tr>`).join("");
+      <td>${esc(g.name || "(no category)")}</td><td class="muted">${esc(g.source_name)}</td><td>${g.stream_count}</td>
+      <td>${g.output_group === null ? `<span class="pill dead">dropped by rule</span>` : g.output_group !== g.name ? `<span class="pill ok">${esc(g.output_group || "(none)")}</span>` : `<span class="muted">same</span>`}</td></tr>`).join("");
 }
+let ruleRows = [], orderRows = [];
+async function loadCategoryTools() {
+  const [sug, rules, order] = await Promise.all([api("/api/category-suggestions"), api("/api/category-rules"), api("/api/group-order")]);
+  ruleRows = rules; orderRows = order;
+  $("#suggestions").innerHTML = sug.length ? sug.map((x, i) => `<div class="toolbar" data-sug="${i}">
+      <input value="${esc(x.target_group)}" style="width:180px"> ←
+      <span>${x.categories.map((c) => `<code>${esc(c)}</code>`).join(" ")}</span>
+      <span class="muted">${x.streams} streams</span><button class="small primary" data-accept="${i}">Accept</button></div>`).join("")
+    : `<p class="muted">No suggestions right now.</p>`;
+  $("#suggestions").onclick = async (e) => {
+    const b = e.target.closest("[data-accept]"); if (!b) return;
+    const x = sug[+b.dataset.accept], name = $(`[data-sug="${b.dataset.accept}"] input`).value.trim();
+    await post("/api/category-suggestions/accept", { target_group: name || x.target_group, categories: x.categories });
+    loaders.groups();
+  };
+  $("#rules-table").innerHTML = rules.length ? `<tr><th>#</th><th>Category</th><th>Source</th><th>Becomes</th><th></th></tr>` + rules.map((r, i) => `<tr>
+      <td class="muted">${i + 1}</td>
+      <td>${r.match_type === "regex" ? `<span class="pill">regex</span> ` : ""}<code>${esc(r.pattern)}</code></td>
+      <td class="muted">${esc(r.source_name || "any")}</td>
+      <td>${r.action === "drop" ? `<span class="pill dead">dropped</span>` : esc(r.target_group)}</td>
+      <td><button class="small" data-ract="up" data-i="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+          <button class="small" data-ract="down" data-i="${i}" ${i === rules.length - 1 ? "disabled" : ""}>↓</button>
+          <button class="small danger" data-ract="delete" data-i="${i}">Delete</button></td></tr>`).join("")
+    : `<tr><td class="muted">No rules yet.</td></tr>`;
+  $("#order-table").innerHTML = order.map((g, i) => `<tr${g.ordered ? "" : ' class="muted"'}>
+      <td class="muted">${i + 1}</td><td>${esc(g.name || "Uncategorized")}</td>
+      <td><button class="small" data-oact="up" data-i="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+          <button class="small" data-oact="down" data-i="${i}" ${i === order.length - 1 ? "disabled" : ""}>↓</button>
+          <button class="small" data-oact="top" data-i="${i}" ${i === 0 ? "disabled" : ""}>Top</button></td></tr>`).join("") || `<tr><td class="muted">No groups yet.</td></tr>`;
+}
+$("#rules-table").onclick = async (e) => {
+  const b = e.target.closest("[data-ract]"); if (!b) return;
+  const i = +b.dataset.i, ids = ruleRows.map((r) => r.id);
+  if (b.dataset.ract === "delete") await del(`/api/category-rules/${ids[i]}`);
+  else { const j = b.dataset.ract === "up" ? i - 1 : i + 1; [ids[i], ids[j]] = [ids[j], ids[i]]; await post("/api/category-rules/reorder", { ids }); }
+  loaders.groups();
+};
+$("#order-table").onclick = async (e) => {
+  const b = e.target.closest("[data-oact]"); if (!b) return;
+  const i = +b.dataset.i, names = orderRows.map((g) => g.name);
+  if (b.dataset.oact === "top") names.unshift(names.splice(i, 1)[0]);
+  else { const j = b.dataset.oact === "up" ? i - 1 : i + 1; [names[i], names[j]] = [names[j], names[i]]; }
+  orderRows = await put("/api/group-order", { names });
+  loadCategoryTools();
+};
+$("#rule-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  await post("/api/category-rules", { match_type: f.match_type.value, pattern: f.pattern.value, source_id: f.source_id.value || null, action: f.action.value, target_group: f.target_group.value });
+  f.reset(); setTimeout(loaders.groups, 1500);
+};
 $("#groups-table").onchange = async (e) => {
   const cb = e.target; if (!cb.dataset.id) return;
   await post("/api/groups/bulk", { ids: [cb.dataset.id], enabled: cb.checked });

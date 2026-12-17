@@ -33,6 +33,8 @@ def test_full_pipeline(server):
         adult = [g["id"] for g in groups if g["name"] == "Adult"]
         client.post("/api/groups/bulk", json={"ids": adult, "enabled": False})
         client.post("/api/filters", json={"pattern": r"24/7"})
+        # one News group for both providers' categories ("US News" from A, "NEWS" from B)
+        client.post("/api/category-rules", json={"match_type": "regex", "pattern": r"^(us )?news$", "target_group": "News"})
 
         # provider guides were registered automatically, plus an extra one
         epgs = client.get("/api/epg-sources").json()
@@ -57,6 +59,7 @@ def test_full_pipeline(server):
         assert len(cnn_guides) == 2  # provider A's guide and provider B's guide both list CNN
         assert client.get("/api/settings").json()["merge_by_epg"] is True
         assert "XXX Channel" not in ch
+        assert ch["CNN"]["group_title"] == ch["Fox News"]["group_title"] == "News"
 
         # stream tests: resolution / fps, dead stream detected
         jobs.test_streams("all")

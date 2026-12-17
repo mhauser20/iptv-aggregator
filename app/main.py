@@ -14,7 +14,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, config, db, epg, jobs, merge, output, probe, updates
+from . import __version__, categories, config, db, epg, jobs, merge, output, probe, updates
 from .parsers import DEFAULT_UA
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -197,7 +197,96 @@ def list_groups(source_id: int | None = None, search: str = ""):
     if search:
         sql += " AND g.name LIKE ?"
         params.append(f"%{search}%")
-    return db.q(sql + " ORDER BY s.priority DESC, s.id, g.name", params)
+    rows = db.q(sql + " ORDER BY s.priority DESC, s.id, g.name", params)
+    rules = categories.load()
+    for r in rows:  # what each provider category becomes in the playlist
+        out = rules.resolve(r["source_id"], r["name"])
+        r["output_group"] = None if out is categories.DROP else out
+        r["rule_id"] = rules.rule_for(r["source_id"], r["name"])
+    return rows
+
+
+@app.get("/api/category-rules")
+def list_category_rules():
+    return db.q("""SELECT r.*, s.name AS source_name FROM category_rules r
+                   LEFT JOIN sources s ON s.id=r.source_id ORDER BY r.position, r.id""")
+
+
+@app.post("/api/category-rules")
+def add_category_rule(data: dict = Body(...)):
+    try:
+        v = categories.validate(data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    pos = (db.one("SELECT MAX(position) AS m FROM category_rules")["m"] or 0) + 1
+    if data.get("first"):
+        pos = (db.one("SELECT MIN(position) AS m FROM category_rules")["m"] or 0) - 1
+    cur = db.run("INSERT INTO category_rules(position, source_id, match_type, pattern, action, target_group) "
+                 "VALUES(?,?,?,?,?,?)", (pos, v["source_id"], v["match_type"], v["pattern"], v["action"],
+                                          v["target_group"]))
+    jobs.enqueue("rebuild")
+    return {"id": cur.lastrowid}
+
+
+@app.put("/api/category-rules/{rid}")
+def update_category_rule(rid: int, data: dict = Body(...)):
+    try:
+        v = categories.validate(data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    db.run("UPDATE category_rules SET source_id=?, match_type=?, pattern=?, action=?, target_group=? WHERE id=?",
+           (v["source_id"], v["match_type"], v["pattern"], v["action"], v["target_group"], rid))
+    jobs.enqueue("rebuild")
+    return {"ok": True}
+
+
+@app.delete("/api/category-rules/{rid}")
+def delete_category_rule(rid: int):
+    db.run("DELETE FROM category_rules WHERE id=?", (rid,))
+    jobs.enqueue("rebuild")
+    return {"ok": True}
+
+
+@app.post("/api/category-rules/reorder")
+def reorder_category_rules(data: dict = Body(...)):
+    ids = [int(i) for i in data.get("ids", [])]
+    with db.transaction() as conn:
+        conn.executemany("UPDATE category_rules SET position=? WHERE id=?", [(i, rid) for i, rid in enumerate(ids)])
+    jobs.enqueue("rebuild")
+    return {"ok": True}
+
+
+@app.get("/api/category-suggestions")
+def category_suggestions():
+    return categories.suggestions()
+
+
+@app.post("/api/category-suggestions/accept")
+def accept_category_suggestion(data: dict = Body(...)):
+    try:
+        n = categories.accept(data.get("target_group", ""), list(data.get("categories", [])))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    jobs.enqueue("rebuild")
+    return {"rules_added": n}
+
+
+@app.get("/api/group-order")
+def get_group_order():
+    """Output groups in playlist order: ordered ones first, the rest alphabetically."""
+    pos = categories.group_positions()
+    names = [r["name"] for r in db.q(
+        """SELECT DISTINCT group_title AS name FROM channels c
+           WHERE EXISTS (SELECT 1 FROM streams s WHERE s.channel_id=c.id)""")]
+    names.sort(key=lambda n: (pos.get(n, 10**6), (n or "").lower()))
+    return [{"name": n, "ordered": n in pos} for n in names]
+
+
+@app.put("/api/group-order")
+def put_group_order(data: dict = Body(...)):
+    categories.set_group_order([str(n) for n in data.get("names", [])])
+    jobs.enqueue("rebuild")
+    return get_group_order()
 
 
 @app.post("/api/groups/bulk")

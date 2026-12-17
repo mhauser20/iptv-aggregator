@@ -3,7 +3,7 @@ import json
 from collections import defaultdict
 from urllib.parse import quote
 
-from . import db
+from . import categories, db
 from .normalize import slug
 
 STATUS_RANK = {"ok": 0, "unknown": 1, "dead": 2}
@@ -66,7 +66,9 @@ def output_channels() -> list[dict]:
 
     # numbering: fixed numbers stay, the rest fill in by group then name
     taken = {c["number"] for c in out if c["number"]}
-    out.sort(key=lambda c: (c["number"] is None, c["number"] or 0, (c["group_title"] or "").lower(),
+    gpos = categories.group_positions()
+    out.sort(key=lambda c: (c["number"] is None, c["number"] or 0,
+                            gpos.get(c["group_title"] or "", 10**6), (c["group_title"] or "").lower(),
                             c["name"].lower()))
     n = int(settings["number_start"] or 1)
     used_ids: set[str] = set()

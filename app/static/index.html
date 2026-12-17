@@ -99,6 +99,29 @@
     </div>
     <table class="grid" id="groups-table"></table>
   </div>
+  <div class="panel" id="suggest-panel">
+    <h2>Suggested groups</h2>
+    <p class="hint">Categories from different providers that look like the same thing. Accepting adds rules that put them in one group; you can edit the name first.</p>
+    <div id="suggestions"></div>
+  </div>
+  <div class="panel">
+    <h2>Category rules</h2>
+    <p class="hint">Map provider categories to the groups you want in IPTV Deck. Rules are checked top to bottom and the first match wins; categories no rule matches keep their own name. Changes also apply to channels added later.</p>
+    <table class="grid" id="rules-table"></table>
+    <form id="rule-form" class="toolbar" style="margin-top:10px">
+      <select name="match_type"><option value="exact">Category is</option><option value="regex">Category matches regex</option></select>
+      <input name="pattern" placeholder="SPORTS  or  ^(us )?sports" required>
+      <select name="source_id" id="rule-source"><option value="">any source</option></select>
+      <select name="action"><option value="map">→ put in group</option><option value="drop">→ drop</option></select>
+      <input name="target_group" placeholder="Sports">
+      <button type="submit">Add rule</button>
+    </form>
+  </div>
+  <div class="panel">
+    <h2>Group order</h2>
+    <p class="hint">Groups appear in IPTV Deck in this order, and automatic channel numbers follow it. Groups you haven't placed come after, A to Z.</p>
+    <table class="grid" id="order-table"></table>
+  </div>
   <div class="panel">
     <h2>Name filters</h2>
     <p class="hint">Streams whose name matches any of these regular expressions are dropped, e.g. <code>\b(24/7|PPV)\b</code> or <code>^(AR|FR):</code>.</p>
