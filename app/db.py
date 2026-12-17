@@ -158,6 +158,22 @@ CREATE TABLE IF NOT EXISTS ai_suggestions (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+-- AI chat conversation (one row, provider message list as JSON)
+CREATE TABLE IF NOT EXISTS ai_chat (
+    id INTEGER PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- old values of channels the AI chat changed, per reply, for Undo
+CREATE TABLE IF NOT EXISTS ai_changes (
+    id INTEGER PRIMARY KEY,
+    turn INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    field TEXT NOT NULL,  -- enabled | name | group
+    old_value TEXT,
+    old_override INTEGER
+);
+
 -- user's order of output groups in the playlist
 CREATE TABLE IF NOT EXISTS group_order (
     name TEXT PRIMARY KEY,
@@ -192,6 +208,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # never returned by the settings API; see main.get_settings
     "ai_api_key": "",
     "ai_batch_size": 300,
+    # most channels one AI chat reply may change
+    "ai_chat_max_changes": 500,
 }
 
 

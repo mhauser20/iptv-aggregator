@@ -695,6 +695,50 @@ $("#ai-table").onchange = (e) => {
 const _channelsLoaderAi = loaders.channels;
 loaders.channels = async (quiet) => { await _channelsLoaderAi(quiet); if (!quiet) loadAi().catch(() => {}); };
 
+// ------------------------------------------------------------ AI chat
+function renderChat(d) {
+  $("#chat-panel").hidden = !d.configured;
+  $("#chat-undo").disabled = !d.can_undo;
+  const box = $("#chat-log");
+  box.innerHTML = d.display.length ? d.display.map((m) => m.role === "user"
+    ? `<div class="msg user">${esc(m.text)}</div>`
+    : `<div class="msg ai">${m.error ? `<span class="err">${esc(m.error)}</span>` : esc(m.text).replace(/\n/g, "<br>")}` +
+      (m.changes?.length ? `<ul class="changes${m.undone ? " undone" : ""}">${m.changes.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` +
+        (m.undone ? `<div class="muted">Undone</div>` : "") : "") + `</div>`).join("")
+    : `<div class="muted">Try: "hide every channel in the Adult group", "move all HBO channels to Movies", or "which channels have only dead streams?"</div>`;
+  box.scrollTop = box.scrollHeight;
+}
+async function loadChat() { renderChat(await api("/api/ai/chat")); }
+$("#chat-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const inp = $("#chat-input"), msg = inp.value.trim();
+  if (!msg) return;
+  const btn = $("#chat-send");
+  btn.disabled = true; inp.disabled = true;
+  $("#chat-log").insertAdjacentHTML("beforeend", `<div class="msg user">${esc(msg)}</div><div class="msg ai muted" id="chat-wait">Thinking…</div>`);
+  $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
+  try {
+    const r = await post("/api/ai/chat", { message: msg });
+    inp.value = "";
+    if (r.changed) { loaders.channels(true); loadAi().catch(() => {}); }
+    else if (r.changes?.length) loadAi().catch(() => {});
+  } finally {
+    btn.disabled = false; inp.disabled = false; inp.focus();
+    loadChat();
+  }
+};
+$("#chat-undo").onclick = async () => {
+  const r = await post("/api/ai/chat/undo");
+  if (r.undone) loaders.channels(true);
+  loadChat();
+};
+$("#chat-new").onclick = async () => {
+  if (!confirm("Start a new chat? The conversation is cleared and its changes can no longer be undone.")) return;
+  await del("/api/ai/chat"); loadChat();
+};
+const _channelsLoaderChat = loaders.channels;
+loaders.channels = async (quiet) => { await _channelsLoaderChat(quiet); if (!quiet) loadChat().catch(() => {}); };
+
 // ------------------------------------------------------------ updates
 let updPolling = null, updStartCommit = null;
 const short = (c) => (c || "").slice(0, 7);
