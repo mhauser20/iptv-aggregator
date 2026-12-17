@@ -172,6 +172,17 @@
       <table class="grid" id="ai-table"></table>
     </div>
   </div>
+  <div class="panel" id="chat-panel" hidden>
+    <h2>AI chat</h2>
+    <p class="hint">Ask in plain words. The AI can find channels and hide, enable, move or rename them right away; merges go to AI suggestions for you to accept. Undo reverts the last reply's changes.</p>
+    <div id="chat-log" class="chat-log"></div>
+    <form id="chat-form" class="toolbar" style="margin-top:10px">
+      <input id="chat-input" placeholder="e.g. hide all Spanish-language sports channels" style="flex:1;min-width:280px" autocomplete="off">
+      <button class="primary" id="chat-send" type="submit">Send</button>
+      <button type="button" id="chat-undo" title="Revert the changes of the last reply that changed something">Undo</button>
+      <button type="button" id="chat-new">New chat</button>
+    </form>
+  </div>
 </section>
 
 <!-- EPG -->

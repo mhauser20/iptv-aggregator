@@ -88,3 +88,9 @@ h1 .ver { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6
 #epg-table tr.dragging td { opacity: .35; }
 #epg-table tr.drop-before td { box-shadow: inset 0 2px 0 var(--accent); }
 #epg-table tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
+.chat-log { max-height: 420px; min-height: 80px; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: #12151b; }
+.chat-log .msg { max-width: 80%; padding: 8px 12px; border-radius: 10px; }
+.chat-log .msg.user { align-self: flex-end; background: #1f3358; }
+.chat-log .msg.ai { align-self: flex-start; background: #222734; }
+.chat-log ul.changes { margin: 6px 0 0; padding-left: 18px; color: var(--ok); font-size: 13px; }
+.chat-log ul.changes.undone { color: var(--muted); text-decoration: line-through; }

@@ -14,7 +14,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, ai, categories, config, db, epg, jobs, merge, output, probe, public_epg, updates
+from . import __version__, ai, ai_chat, categories, config, db, epg, jobs, merge, output, probe, public_epg, updates
 from .parsers import DEFAULT_UA
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -775,6 +775,37 @@ def ai_apply(data: dict = Body(...)):
 @app.post("/api/ai/suggestions/dismiss")
 def ai_dismiss(data: dict = Body(...)):
     return {"dismissed": ai.dismiss([int(i) for i in data.get("ids", [])])}
+
+
+@app.get("/api/ai/chat")
+def ai_chat_history():
+    return {**ai_chat.history(), "configured": ai.configured()}
+
+
+@app.post("/api/ai/chat")
+def ai_chat_send(data: dict = Body(...)):
+    _ai_ready()
+    msg = str(data.get("message") or "").strip()
+    if not msg:
+        raise HTTPException(400, "empty message")
+    res = ai_chat.send(msg[:4000])
+    if res["changed"]:
+        jobs.enqueue("rebuild")
+    return res
+
+
+@app.delete("/api/ai/chat")
+def ai_chat_reset():
+    ai_chat.reset()
+    return {"ok": True}
+
+
+@app.post("/api/ai/chat/undo")
+def ai_chat_undo():
+    res = ai_chat.undo()
+    if res["undone"]:
+        jobs.enqueue("rebuild")
+    return res
 
 
 # ---------------------------------------------------------------- updates
