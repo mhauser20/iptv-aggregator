@@ -487,6 +487,15 @@ def bulk_channels(data: dict = Body(...)):
     return {"updated": len(ids)}
 
 
+@app.post("/api/channels/test")
+def test_selected_channels(data: dict = Body(...)):
+    ids = tuple(sorted({int(i) for i in data.get("ids", [])}))
+    if not ids:
+        raise HTTPException(400, "no channels selected")
+    return {"queued": jobs.enqueue("test_channels", ids), "channels": len(ids),
+            "streams": len(jobs.channel_stream_ids(ids))}
+
+
 @app.post("/api/channels/{cid}/merge")
 def merge_into(cid: int, data: dict = Body(...)):
     merge.merge_channels(cid, [int(i) for i in data.get("ids", [])])
