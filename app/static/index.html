@@ -18,6 +18,7 @@
     <a data-tab="settings">Settings</a>
   </nav>
   <div id="jobstatus"></div>
+  <a id="update-badge" hidden title="Open Settings to install it">Update available</a>
 </header>
 
 <main>
@@ -98,6 +99,29 @@
     </div>
     <table class="grid" id="groups-table"></table>
   </div>
+  <div class="panel" id="suggest-panel">
+    <h2>Suggested groups</h2>
+    <p class="hint">Categories from different providers that look like the same thing. Accepting adds rules that put them in one group; you can edit the name first.</p>
+    <div id="suggestions"></div>
+  </div>
+  <div class="panel">
+    <h2>Category rules</h2>
+    <p class="hint">Map provider categories to the groups you want in IPTV Deck. Rules are checked top to bottom and the first match wins; categories no rule matches keep their own name. Changes also apply to channels added later.</p>
+    <table class="grid" id="rules-table"></table>
+    <form id="rule-form" class="toolbar" style="margin-top:10px">
+      <select name="match_type"><option value="exact">Category is</option><option value="regex">Category matches regex</option></select>
+      <input name="pattern" placeholder="SPORTS  or  ^(us )?sports" required>
+      <select name="source_id" id="rule-source"><option value="">any source</option></select>
+      <select name="action"><option value="map">→ put in group</option><option value="drop">→ drop</option></select>
+      <input name="target_group" placeholder="Sports">
+      <button type="submit">Add rule</button>
+    </form>
+  </div>
+  <div class="panel">
+    <h2>Group order</h2>
+    <p class="hint">Groups appear in IPTV Deck in this order, and automatic channel numbers follow it. Groups you haven't placed come after, A to Z.</p>
+    <table class="grid" id="order-table"></table>
+  </div>
   <div class="panel">
     <h2>Name filters</h2>
     <p class="hint">Streams whose name matches any of these regular expressions are dropped, e.g. <code>\b(24/7|PPV)\b</code> or <code>^(AR|FR):</code>.</p>
@@ -167,6 +191,7 @@
       <label class="check"><input type="checkbox" name="strip_country_prefix"> Ignore country prefixes like "US:" when matching</label>
       <label class="check"><input type="checkbox" name="hide_dead_channels"> Leave out channels whose streams all failed</label>
       <label class="check"><input type="checkbox" name="new_channels_enabled"> New channels start enabled</label>
+      <label class="check"><input type="checkbox" name="update_check"> Check GitHub for updates when this page opens</label>
       <label>Test streams every (hours, 0 = off) <input name="test_interval_hours" type="number" step="1"></label>
       <label>Parallel tests <input name="test_workers" type="number" min="1"></label>
       <label>Test timeout (s) <input name="test_timeout_seconds" type="number" min="5"></label>
@@ -183,6 +208,18 @@
       <p><b>Proxy</b>: video flows through this server, which switches to the next source if one drops. Uses your server's bandwidth.</p>
       <p><b>Direct</b>: the playlist holds the provider links themselves; the player works even if this server is down, but no failover.</p>
     </div>
+  </div>
+  <div class="panel" id="updates">
+    <h2>Updates</h2>
+    <p id="upd-version"></p>
+    <p id="upd-summary" class="hint"></p>
+    <ul id="upd-commits"></ul>
+    <div class="toolbar">
+      <button id="upd-check">Check now</button>
+      <button id="upd-install" class="primary" hidden>Update now</button>
+    </div>
+    <p id="upd-howto" class="hint" hidden></p>
+    <pre id="upd-log" hidden></pre>
   </div>
 </section>
 </main>

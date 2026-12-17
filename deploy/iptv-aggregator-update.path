@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for update requests from the IPTV Aggregator web UI
+
+[Path]
+PathExists=/var/lib/iptv-aggregator/update-requested
+Unit=iptv-aggregator-update.service
+
+[Install]
+WantedBy=multi-user.target

@@ -13,6 +13,7 @@ player that reads M3U + XMLTV works.
 | **Sources** | Xtream Codes accounts (live channels via `player_api.php`), M3U links, uploaded M3U files. VOD and series entries are skipped. |
 | **Merging** | `US: CNN HD`, `\|US\| CNN FHD` and `CNN (1080p)` become one channel **CNN** with three streams. Matching ignores country tags and quality words, and can also join streams that share a `tvg-id`. Channels matched to the same guide channel (by `tvg-id`, an exact guide name, or your own guide choice) are merged too; turn this off with **Settings → Merge channels that match the same guide channel** (`merge_by_epg`). Loose guide-name matches never merge. `+1`, `East`/`West` and similar stay separate. A guide merge stays until you split a stream out, and a split stream is never merged back automatically. |
 | **Filtering** | Turn whole categories on/off per source, add regex name filters (e.g. `24/7`), switch single channels off. |
+| **Categories** | Every provider names its categories differently (`SPORTS`, `US Sports`, `\|US\| SPORTS HD`). On the **Categories** page, **category rules** map them to the groups you want (exact name or regex, optionally for one source, or drop them). **Suggested groups** spots look-alike categories across providers and adds the rules in one click. **Group order** sets the order groups appear in IPTV Deck, and automatic channel numbers follow it. Rules also apply to channels that appear in later refreshes. A group you set on a single channel still wins. |
 | **Stream tests** | `ffprobe` checks each stream on a schedule and records status, width × height, fps, codecs and bitrate. Each source has a **max connections** limit so tests never exceed what your provider allows. |
 | **Best stream** | For each channel, streams are ranked: your *Prefer* pick → working → fewest recent failures → highest resolution → highest fps → source priority. |
 | **Guide (EPG)** | Each provider's own guide is added automatically (Xtream `xmltv.php`, M3U `url-tvg`). Add more XMLTV links (`.xml` or `.xml.gz`). Each channel is matched to every guide that has it (by `tvg-id`, then name), best match first. The first guide is used in full and the others fill any times it leaves empty, so a provider guide with only one day ahead is topped up from a fuller guide. You can reorder, remove or add guides per channel. The output guide only contains your playlist's channels, trimmed to the days you choose. Building it for 1,000 channels from two week-long guides takes about 10 s and under 200 MB of memory. |
@@ -51,7 +52,8 @@ bash deploy/install-lxc.sh
 ```
 
 That installs Python, ffmpeg and a systemd service on port 8080, with data in
-`/var/lib/iptv-aggregator`. Update later with `bash /opt/iptv-aggregator/deploy/install-lxc.sh update`.
+`/var/lib/iptv-aggregator`. Update later from the web UI (Settings → Updates → **Update now**) or with
+`bash /opt/iptv-aggregator/deploy/install-lxc.sh update`.
 Logs: `journalctl -u iptv-aggregator -f`. Settings (port, admin password): `/etc/iptv-aggregator.env`.
 
 ### Restarts, updates and backups
@@ -65,6 +67,15 @@ starts with it.
 Work that a restart cuts off picks up again on its own: a stream test run that was going starts
 again shortly after boot, and a source whose first refresh never finished is refreshed. A manual
 "Refresh all" or "Test all" clicked just before a restart is not repeated; the schedule catches up.
+
+**Updating from the web UI.** The header shows **Update available** when GitHub has newer commits on
+the branch you installed from; Settings → Updates lists them. **Update now** pulls the code, installs
+Python packages and restarts the service (a few seconds); the page reloads on the new version. Your data
+is never touched. The service runs as an unprivileged user, so the button only drops a request file in
+`/var/lib/iptv-aggregator`; a root systemd unit (`iptv-aggregator-update.path`) picks it up and runs
+`deploy/self-update.sh`. Installs from before this feature need one console update
+(`install-lxc.sh update`) to install that unit; the UI shows the command until then. Turn the automatic
+check off in Settings if you don't want the app to contact GitHub.
 
 What lives where:
 
@@ -83,7 +94,8 @@ paths above while the service is stopped (`systemctl stop iptv-aggregator`).
 docker compose up -d --build
 ```
 
-Data lives in `./data`. Open `http://<host>:8080`.
+Data lives in `./data`. Open `http://<host>:8080`. To update, run `git pull && docker compose up -d --build`
+(the in-app Update button is for the LXC install).
 
 ## Add it to IPTV Deck
 

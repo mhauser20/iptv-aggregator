@@ -1,0 +1,9 @@
+[Unit]
+Description=Update IPTV Aggregator (requested from the web UI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=DATA_DIR=/var/lib/iptv-aggregator
+ExecStart=/bin/bash /opt/iptv-aggregator/deploy/self-update.sh
