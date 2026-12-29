@@ -48,7 +48,7 @@ See proposal.md for the motivation. What shapes the approach:
 - [Never tried against a real Plex server here] → A fake server that copies the reported behavior, including ignored maps, covers the tests; the panel shows the exact error; first use on the user's server is the real check.
 - [Plex changes undocumented behavior] → Read-back catches it and shows it.
 - [Channels switched off or remapped in Plex come back] → Intended: this app decides. The panel says so.
-- [More than 480 channels] → The limit can be raised up to 800, the longest map that fits in one request.
+- [More than 480 channels] → The limit can be raised up to 700, the longest map that fits in one request.
 - [`max_connections` now limits watching in Plex too] → Said next to the option.
 
 ## Migration Plan

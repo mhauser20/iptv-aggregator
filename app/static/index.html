@@ -283,6 +283,43 @@
     </form>
     <p class="hint">Send the key in the <code>X-API-Key</code> header. <b>Read only</b> can look things up but not change them. It can still see stream links, which may contain your provider login, and the playlist access token. <b>Full access</b> can change everything except these API settings.</p>
   </div>
+  <div class="panel" id="plex">
+    <h2>Plex Live TV</h2>
+    <p class="hint">Shows your channels in Plex under Live TV, with guide and recording. Once connected, new channels, removed channels and guide changes reach Plex by themselves. Recording needs a Plex Pass.</p>
+    <div id="plex-off">
+      <div class="form">
+        <label class="span2">This app's address, as your Plex server reaches it <input id="plex-app" placeholder="http://192.168.1.50:8080"></label>
+      </div>
+      <div class="toolbar" style="margin-top:10px">
+        <button class="primary" id="plex-signin">Sign in with Plex</button>
+        <span id="plex-pick" hidden><select id="plex-server" aria-label="Plex server"></select> <button class="primary" id="plex-connect">Connect</button></span>
+        <span id="plex-wait" class="muted" role="status"></span>
+      </div>
+      <details><summary>Connect by hand instead</summary>
+        <form id="plex-manual" class="form" style="margin-top:10px">
+          <label>Plex server address <input name="url" placeholder="http://192.168.1.60:32400" required></label>
+          <label>Plex token <input name="token" type="password" autocomplete="new-password" required></label>
+          <div class="span2"><button type="submit">Connect</button></div>
+        </form>
+      </details>
+    </div>
+    <div id="plex-on" hidden>
+      <p id="plex-status" role="status"></p>
+      <p class="hint warn" id="plex-error" hidden></p>
+      <form id="plex-form" class="form">
+        <label>Most channels to send <input name="plex_max_channels" type="number" min="1" max="700"></label>
+        <label title="How many channels Plex may watch or record at once">Tuners <input name="plex_tuners" type="number" min="0" placeholder="0 = from your sources"></label>
+        <label class="span2">This app's address, as your Plex server reaches it <input name="plex_app_url" required></label>
+        <fieldset class="span2"><legend>Playlist groups to send (none ticked = all)</legend><div id="plex-groups" class="pub-list"></div></fieldset>
+        <div class="span2">
+          <button type="submit" class="primary">Save</button>
+          <button type="button" id="plex-sync">Sync now</button>
+          <button type="button" id="plex-remove" class="danger">Remove from Plex</button>
+        </div>
+      </form>
+      <p class="hint">Tuners: 0 adds up the <b>Max connections</b> of your sources, which also limits how many can watch. Channels you switch off or remap for this tuner inside Plex are set back by the next update, so make those changes here.</p>
+    </div>
+  </div>
   <div class="panel" id="ai-settings">
     <h2>AI assistant</h2>
     <p class="hint">Used for the AI suggestions on the Channels tab. Pick Claude (needs an API key from console.anthropic.com) or any OpenAI-compatible server, such as Ollama or LM Studio on your network.</p>

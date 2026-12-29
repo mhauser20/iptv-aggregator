@@ -6,7 +6,7 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 
-from . import ai, db, epg, merge, output, probe, sources
+from . import ai, db, epg, merge, output, plex, probe, sources
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,9 @@ def rebuild_outputs() -> dict:
     b = epg.build(chans)
     _note(f"channels {r['channels']} (new {r['created']}, merged by guide {g['merged']}), EPG matched {m['matched']}, "
           f"guide {b['programmes']} programmes")
+    if db.setting("plex_enabled"):
+        plex.refresh(chans)
+        enqueue("plex_sync")
     return {"merge": r, "epg_match": m, "guide_merge": g, "epg": b}
 
 
@@ -102,7 +105,16 @@ def ai_suggest(instruction: str = "") -> None:
           + (f" ({res['skipped']} invalid skipped)" if res["skipped"] else ""))
 
 
+def plex_sync() -> None:
+    res = plex.sync()
+    if res and "error" in res:
+        _note(f"Plex sync failed: {res['error']}")
+    elif res and res["pushed"]:
+        _note(f"Plex updated: {res['added']} channels added, {res['removed']} removed")
+
+
 JOBS = {
+    "plex_sync": plex_sync,
     "ai_suggest": ai_suggest,
     "rebuild": rebuild_outputs,
     "refresh_source": refresh_source,
@@ -185,6 +197,8 @@ def schedule_due() -> None:
             changed |= enqueue("refresh_epg", e["id"])
     if changed:
         enqueue("rebuild")
+    if plex.due():
+        enqueue("plex_sync")
     hours = float(db.setting("test_interval_hours") or 0)
     last = _last("last_test")
     if hours > 0 and (last is None or datetime.now(timezone.utc) - last >= timedelta(hours=hours)):

@@ -74,6 +74,9 @@ The same panel has two switches:
 Neither affects the web UI, or the player's playlist, guide and stream links. **They don't replace the admin
 password:** without `ADMIN_PASSWORD`, anyone who can reach the server can open the web UI and do everything there.
 
+The TV tuner for Plex (`/plex/<secret>/...`) is not part of the API: it has its own secret address and ignores these
+switches, keys and the password. `GET /api/plex` returns that address, so a read-only key can see it.
+
 ## Background jobs
 
 Refreshing sources, testing streams and rebuilding the playlist take a while, so the API answers first

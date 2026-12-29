@@ -13,8 +13,9 @@ from openapi_spec_validator import validate
 from pydantic import TypeAdapter
 from starlette.routing import Match
 
-from app import config, db, jobs, public_epg, schemas as S
+from app import config, db, jobs, plex, public_epg, schemas as S
 from app.main import app
+from tests.fake_plex import FakePlex
 from tests.test_ai_chat import clean, llm  # noqa: F401 (fixtures)
 from tests.test_public_epg import site  # noqa: F401
 from tests.test_updates import fake_github, install  # noqa: F401
@@ -59,7 +60,8 @@ def problems(target: FastAPI) -> list[str]:
 def test_everything_is_described():
     assert problems(app) == []
     listed = {(m.upper(), p) for m, p, _ in OPS}
-    served = {(m, r.path) for r in app.routes if isinstance(r, APIRoute) for m in r.methods}
+    served = {(m, r.path) for r in app.routes if isinstance(r, APIRoute) for m in r.methods
+              if not r.path.startswith("/plex/")}  # the emulated tuner: a device Plex talks to, not our API
     assert served - listed == {("GET", "/"), ("GET", "/docs"), ("GET", "/redoc")}
     ids = [op["operationId"] for *_, op in OPS]
     assert len(ids) == len(set(ids)) and all(re.fullmatch(r"[a-z0-9_]+", i) for i in ids)
@@ -266,6 +268,27 @@ def test_real_answers_match(server, llm, clean, site, install, fake_github, monk
         ok(c.put(f"/api/keys/{k['id']}", json={"enabled": False}))
         ok(c.delete(f"/api/keys/{k['id']}"))
         assert c.delete(f"/api/keys/{k['id']}").status_code == 404
+
+        # Plex
+        fake = FakePlex()
+        monkeypatch.setattr(plex, "PLEX_TV", fake.url)
+        monkeypatch.setattr(plex, "READ_BACK", (0,))
+        assert c.post("/api/plex/sync").status_code == 400
+        ok(c.get("/api/plex"))
+        ok(c.post("/api/plex/sign-in"))
+        fake.approved = True
+        assert ok(c.post("/api/plex/sign-in/check"))["servers"]
+        assert c.post("/api/plex/connect", json={"server_id": "x", "app_url": "http://a:1"}).status_code == 400
+        ok(c.post("/api/plex/connect", json={"server_id": "srv1", "app_url": "http://192.168.1.50:8080"}))
+        ok(c.put("/api/settings", json={"plex_groups": ["News"], "plex_max_channels": "100", "plex_tuners": "",
+                                        "plex_token": ""}))
+        ok(c.put("/api/settings", json={"plex_groups": []}))
+        jobs.rebuild_outputs()
+        jobs.plex_sync()
+        assert ok(c.get("/api/plex"))["last_sync"]
+        ok(c.post("/api/plex/sync"))
+        ok(c.post("/api/plex/remove", json={"forget": False}))
+        fake.srv.shutdown()
 
         # updates
         ok(c.get("/api/update"))

@@ -15,12 +15,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import __version__, ai, ai_chat, api_keys, categories, config, db, epg, jobs, merge, output, probe, public_epg, updates
+from . import __version__, ai, ai_chat, api_keys, categories, config, db, epg, jobs, merge, output, plex, probe, public_epg, tuner, updates
 from . import openapi as oa, schemas as S
 from .openapi import doc, file_answer
 from .parsers import DEFAULT_UA
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs full addresses: secrets, and 50 KB channel maps
 log = logging.getLogger("app")
 
 STATIC = Path(__file__).parent / "static"
@@ -77,7 +78,7 @@ async def auth(request: Request, call_next):
         if token and not secrets.compare_digest(request.query_params.get("token", ""), token):
             return PlainTextResponse("bad or missing token", status_code=401)
         return await call_next(request)
-    if path == "/healthz":
+    if path == "/healthz" or path.startswith("/plex/"):  # the tuner checks its own secret
         return await call_next(request)
     if path == "/" or path.startswith("/static/"):
         # always revalidate the UI files, so a new version shows without a hard refresh
@@ -887,11 +888,14 @@ def search_epg_channels(search: Annotated[str, Query(description="Part of the id
 
 @app.get("/api/settings", **doc(oa.SETTINGS, "Get settings", S.Settings))
 def get_settings():
-    """All options. The AI key is never returned, only whether one is saved. The access token is returned."""
+    """All options. The AI key and Plex token are never returned, only whether one is saved. The
+    access token is returned."""
     out = {k: v for k, v in db.get_settings().items() if not k.startswith("_")}
     # the AI key is write-only: say whether one is stored, never send it back
     out["ai_api_key_set"] = bool(out.get("ai_api_key"))
     out["ai_api_key"] = ""
+    out["plex_token_set"] = bool(out.get("plex_token"))
+    out["plex_token"] = ""
     out["admin_password_set"] = api_keys.password_set()
     return out
 
@@ -899,8 +903,8 @@ def get_settings():
 @app.put("/api/settings", **doc(oa.SETTINGS, "Change settings", S.Settings, (400,)))
 def put_settings(body: S.SettingsUpdate, request: Request):
     """Only the fields you send change; the result is returned. Send `output_token` as `generate` for a new
-    token (update the link in your player afterwards). `ai_api_key` is write-only: blank keeps the saved key
-    and `clear` removes it. The playlist is rebuilt in the background unless only AI or API
+    token (update the link in your player afterwards). `ai_api_key` and `plex_token` are write-only: blank
+    keeps the saved one and `clear` removes it. The playlist is rebuilt in the background unless only AI or API
     options changed. A request made with an API key can't change `api_enabled` or `api_key_required`."""
     data = body.sent()
     for k in ("api_enabled", "api_key_required"):
@@ -920,6 +924,12 @@ def put_settings(body: S.SettingsUpdate, request: Request):
             data["ai_api_key"] = ""
         elif key:  # empty keeps the stored key
             data["ai_api_key"] = key
+    if "plex_token" in data:
+        token = (data.pop("plex_token") or "").strip()
+        if token:
+            data["plex_token"] = "" if token == "clear" else token
+    if "plex_groups" in data:
+        data["plex_groups"] = sorted({g for g in data["plex_groups"] or [] if g})
     # a different model or server has its own context window: forget the learned one
     cur = db.get_settings()
     if any(k in data and data[k] != cur.get(k) for k in ("ai_provider", "ai_model", "ai_base_url")) \
@@ -1082,6 +1092,111 @@ def update_start():
     except ValueError as e:
         raise HTTPException(409, str(e))
     return update_info()
+
+
+# ---------------------------------------------------------------- Plex
+
+def _plex(fn, *args, **kw):
+    try:
+        return fn(*args, **kw)
+    except plex.PlexError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/plex", **doc(oa.PLEX, "Get the Plex connection", S.PlexStatus))
+def plex_status():
+    """How the last sync went and what Plex gets. The tuner address contains a secret: whoever has it can watch."""
+    return plex.status()
+
+
+@app.post("/api/plex/sign-in", **doc(oa.PLEX, "Start signing in to Plex", S.PlexSignIn, (400,)))
+def plex_sign_in():
+    """Open `url` in a browser and approve, then poll `POST /api/plex/sign-in/check`."""
+    return {"url": _plex(plex.sign_in)}
+
+
+@app.post("/api/plex/sign-in/check", **doc(oa.PLEX, "Check whether the sign-in is done", S.PlexServers, (400,)))
+def plex_sign_in_check():
+    """`signed_in` turns true after you approve. `servers` then lists the Plex servers you own."""
+    done = _plex(plex.check_sign_in)
+    return {"signed_in": done, "servers": _plex(plex.servers) if done else []}
+
+
+@app.post("/api/plex/connect", **doc(oa.PLEX, "Connect a Plex server", S.Queued, (400,)))
+def plex_connect(body: S.PlexConnect):
+    """Send `server_id` from the sign-in, or `url` and `token` by hand. The tuner, guide and channels are then set
+    up in Plex in the background, and kept up to date from then on; follow it with `GET /api/plex`."""
+    _plex(plex.connect, **{k: v or "" for k, v in body.sent().items()} | {"app_url": body.app_url})
+    return {"queued": jobs.enqueue("rebuild")}
+
+
+@app.post("/api/plex/sync", **doc(oa.PLEX, "Sync with Plex now", S.Queued, (400,)))
+def plex_sync():
+    """Not normally needed: it runs after every change and once an hour."""
+    if not plex.status()["connected"]:
+        raise HTTPException(400, "Connect a Plex server first")
+    plex.remember(pushed_at=None)  # don't hold back guide changes
+    return {"queued": jobs.enqueue("rebuild")}
+
+
+@app.post("/api/plex/remove", **doc(oa.PLEX, "Remove this app from Plex", S.Ok, (400,)))
+def plex_remove(body: S.PlexRemove | None = None):
+    """Deletes the tuner this app made in Plex, with its recording schedules, and stops syncing. Other tuners and
+    finished recordings stay."""
+    _plex(plex.remove, bool(body and body.forget))
+    return {"ok": True}
+
+
+# The tuner itself. Plex uses these; they are not part of the API.
+def _tuner(secret: str) -> str:
+    if not plex.is_ours(secret):
+        raise HTTPException(404, "Not Found")
+    return plex.tuner_url()
+
+
+@app.get("/plex/{secret}/discover.json", include_in_schema=False)
+def tuner_discover(secret: str):
+    return tuner.discover(_tuner(secret), plex.state()["device_id"])
+
+
+@app.get("/plex/{secret}/device.xml", include_in_schema=False)
+def tuner_device(secret: str):
+    return Response(tuner.device_xml(_tuner(secret), plex.state()["device_id"]), media_type="application/xml")
+
+
+@app.get("/plex/{secret}/lineup.json", include_in_schema=False)
+def tuner_lineup(secret: str):
+    return tuner.lineup(_tuner(secret))
+
+
+@app.get("/plex/{secret}/lineup_status.json", include_in_schema=False)
+def tuner_lineup_status(secret: str):
+    _tuner(secret)
+    return {"ScanInProgress": 0, "ScanPossible": 1, "Source": "Cable", "SourceList": ["Cable"]}
+
+
+@app.api_route("/plex/{secret}/lineup.post", methods=["GET", "POST"], include_in_schema=False)
+def tuner_scan(secret: str):
+    _tuner(secret)
+    return Response()
+
+
+@app.get("/plex/{secret}/guide.xml", include_in_schema=False)
+def tuner_guide(secret: str):
+    _tuner(secret)
+    if not tuner.guide_path().exists():
+        raise HTTPException(503, "The guide is not ready yet")
+    return FileResponse(tuner.guide_path(), media_type="application/xml")
+
+
+@app.get("/plex/{secret}/auto/v{number}", include_in_schema=False)
+async def tuner_watch(secret: str, number: int):
+    await asyncio.to_thread(_tuner, secret)
+    resp, problem = await tuner.watch(number)
+    if resp:
+        return resp
+    status = 404 if problem.startswith("801") else 503
+    return PlainTextResponse(problem, status_code=status, headers={"X-HDHomeRun-Error": problem})
 
 
 # ---------------------------------------------------------------- outputs for the player
