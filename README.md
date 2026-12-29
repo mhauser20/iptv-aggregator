@@ -122,7 +122,7 @@ Environment variables:
 | Variable | Default | |
 |---|---|---|
 | `DATA_DIR` | `./data` | SQLite database, guide cache, output files |
-| `ADMIN_PASSWORD` | *(none)* | If set, the web UI and API require HTTP basic auth (user `admin`). The playlist, guide and stream links use the access token instead. |
+| `ADMIN_PASSWORD` | *(none)* | If set, the web UI and API require HTTP basic auth (user `admin`); programs can use an API key instead. The playlist, guide and stream links use the access token instead. |
 | `FFPROBE` | `ffprobe` | Path to ffprobe |
 
 Everything else is in the **Settings** tab.
@@ -131,7 +131,8 @@ Everything else is in the **Settings** tab.
 
 The web UI's API is documented by the app itself: **API docs** in the header opens Swagger UI (`/docs`), where
 you can try every operation; `/redoc` is a version for reading and `/openapi.json` is for tools. They work
-offline and use the same password as the web UI. For login, background jobs and copy-paste examples, see the
+offline and use the same password as the web UI. **Settings → API access** switches the API on or off for other
+programs and manages API keys (read only or full access, optional expiry). For login, keys, background jobs and copy-paste examples, see the
 [API guide](docs/api.md).
 
 ## Development
@@ -147,7 +148,7 @@ run the whole pipeline: refresh → merge → filter → ffprobe → EPG match �
 
 Layout: `app/parsers.py` (M3U/Xtream), `app/sources.py` (refresh), `app/normalize.py` + `app/merge.py`
 (channel matching), `app/probe.py` (ffprobe), `app/epg.py` (guides), `app/output.py` (playlist,
-stream ranking), `app/jobs.py` (background queue + schedule), `app/main.py` (API + player endpoints), `app/schemas.py` (request
+stream ranking), `app/jobs.py` (background queue + schedule), `app/main.py` (API + player endpoints), `app/api_keys.py` (API keys), `app/schemas.py` (request
 and answer shapes), `app/openapi.py` (API description, docs pages), `app/static/` (web UI).
 
 A new endpoint needs a `doc(...)` in its decorator and a docstring; `tests/test_api_docs.py` fails without them,

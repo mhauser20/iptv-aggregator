@@ -174,6 +174,20 @@ CREATE TABLE IF NOT EXISTS ai_changes (
     old_override INTEGER
 );
 
+-- keys for programs that use the HTTP API; the key itself is never stored
+CREATE TABLE IF NOT EXISTS api_keys (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    prefix TEXT NOT NULL,
+    access TEXT NOT NULL DEFAULT 'read' CHECK (access IN ('read', 'full')),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    last_used_at TEXT,
+    last_used_ip TEXT
+);
+
 -- user's order of output groups in the playlist
 CREATE TABLE IF NOT EXISTS group_order (
     name TEXT PRIMARY KEY,
@@ -201,6 +215,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "number_start": 1,
     # look on GitHub for a newer version when the web UI opens (cached for an hour)
     "update_check": True,
+    # HTTP API for programs other than the web UI; see main.auth
+    "api_enabled": True,
+    "api_key_required": False,
     # AI assistant: "" (off) | anthropic | openai (any OpenAI-compatible server, e.g. Ollama)
     "ai_provider": "",
     "ai_base_url": "",

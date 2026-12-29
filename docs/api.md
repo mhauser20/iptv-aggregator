@@ -23,7 +23,8 @@ HOST=http://192.168.1.50:8080
 curl -s -u "admin:$ADMIN_PASSWORD" $HOST/api/status
 ```
 
-Without a password the API is open to everyone who can reach the server. The examples below leave out `-u`.
+Without a password the API is open to everyone who can reach the server, unless you require a key (see
+[API keys](#api-keys)). The examples below leave out the login; add `-u` or a key header where you need it.
 Basic login sends the password unencrypted over `http://`, so keep the app on your own network or put it
 behind an HTTPS proxy.
 
@@ -37,6 +38,41 @@ curl -s -X PUT $HOST/api/settings -H 'Content-Type: application/json' \
 ```
 
 After that, update the link in your player. `GET /healthz` never needs a login.
+
+## API keys
+
+A key lets a program in without your admin password, and you can remove it without changing anything else.
+Manage keys in the web UI under **Settings → API access**, or with the admin login:
+
+```bash
+KEY=$(curl -s -X POST $HOST/api/keys -H 'Content-Type: application/json' \
+  -d '{"name": "Home Assistant", "access": "read", "expires_in_days": 90}' | jq -r .key)
+```
+
+The full key is in this answer only. Send it in a header:
+
+```bash
+curl -s -H "X-API-Key: $KEY" $HOST/api/status
+```
+
+`Authorization: Bearer <key>` works too. Keys are not accepted in the address, where they would end up in logs.
+
+- **Read only** keys can send `GET` requests. They can still see stream links, which may contain your provider
+  login, and the playlist access token. **Full access** keys can do everything except what follows.
+- No key can manage keys or change the two switches below.
+- A key that is unknown, switched off or expired is refused, even when the API is open.
+- The list shows when a key was last used and from which address. Behind a reverse proxy that is usually the
+  proxy's address.
+
+The same panel has two switches:
+
+| Switch | Setting | Effect |
+|---|---|---|
+| Allow programs to use the API | `api_enabled` | Off: programs get 403, and `/docs`, `/redoc` and `/openapi.json` are closed. |
+| Require an API key | `api_key_required` | On: programs need a key; the admin password alone gets 401. |
+
+Neither affects the web UI, or the player's playlist, guide and stream links. **They don't replace the admin
+password:** without `ADMIN_PASSWORD`, anyone who can reach the server can open the web UI and do everything there.
 
 ## Background jobs
 
@@ -63,7 +99,8 @@ valid, `errors` lists each problem:
 | Status | Meaning |
 |---|---|
 | 400 | The request body can't be used |
-| 401 | Wrong or missing password or token |
+| 401 | Wrong or missing password, API key or token |
+| 403 | The API is switched off, or your key is not allowed to do this |
 | 404 | No such channel, stream, job or catalog |
 | 409 | Not possible right now, for example an update is already running |
 | 422 | A value in the address is not valid |

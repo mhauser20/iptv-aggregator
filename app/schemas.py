@@ -217,6 +217,9 @@ class SettingsFields(BaseModel):
     epg_days_future: OptFloat = opt("Days of coming programmes kept in the guide.", 7)
     number_start: OptInt = opt("First automatic channel number.", 1)
     update_check: OptFlag = opt("Look on GitHub for a newer version when the web UI opens.", True)
+    api_enabled: OptFlag = opt("Let programs other than the web UI use the API. Can't be changed with an API key.", True)
+    api_key_required: OptFlag = opt("Refuse programs that send no API key, even with the admin password. "
+                                    "Can't be changed with an API key.", False)
     ai_provider: Literal["", "anthropic", "openai"] | None = opt(
         "Blank for off, `anthropic` for Claude, `openai` for any OpenAI-compatible server such as Ollama.")
     ai_base_url: str | None = opt("Address of the AI server.", "http://192.168.1.20:11434/v1")
@@ -230,6 +233,29 @@ class SettingsFields(BaseModel):
 
 class SettingsUpdate(SettingsFields, In):
     model_config = _example({"output_mode": "redirect", "base_url": "http://192.168.1.50:8080"})
+
+
+def _strip(v):
+    return v.strip() if isinstance(v, str) else v
+
+
+KeyName = Annotated[str, BeforeValidator(_strip), Field(min_length=1, max_length=100)]
+KeyAccess = Literal["read", "full"]
+
+
+class ApiKeyUpdate(In):
+    model_config = _example({"enabled": False})
+    name: KeyName = opt("Your name for the key.", "Home Assistant")
+    access: KeyAccess = opt("`read` to look things up, `full` to change things too.")
+    enabled: bool = opt("false refuses the key until you switch it on again.", True)
+
+
+class ApiKeyCreate(In):
+    model_config = _example({"name": "Home Assistant", "access": "read", "expires_in_days": 90})
+    name: KeyName = f("Your name for the key, such as the program that uses it.", "Home Assistant")
+    access: KeyAccess = Field("read", description="`read` to look things up, `full` to change things too.")
+    expires_in_days: Annotated[Annotated[int, Field(ge=1, le=3650)] | None, BeforeValidator(_blank_to_none)] = opt(
+        "Days until the key stops working. Leave out for a key that never expires.", 90)
 
 
 class AiSuggestIn(In):
@@ -565,6 +591,24 @@ class EpgChannel(BaseModel):
 
 class Settings(SettingsFields):
     ai_api_key_set: bool = f("Whether an AI key is saved.", False)
+    admin_password_set: bool = f("Whether the web UI needs a password (`ADMIN_PASSWORD`).", True)
+
+
+class ApiKey(BaseModel):
+    id: int = f("Key id.", 1)
+    name: str = f("Your name for it.", "Home Assistant")
+    prefix: str = f("The key's first characters, to recognise it.", "iptv_Ab3dE")
+    access: KeyAccess = f("`read` or `full`.")
+    enabled: Flag = f("Whether it is switched on.", 1)
+    created_at: str = f("When it was created (UTC).", "2026-12-29T13:00:00+00:00")
+    expires_at: str | None = f("When it stops working, or null for never.", "2027-03-29T13:00:00+00:00")
+    expired: bool = f("Whether that time has passed.", False)
+    last_used_at: str | None = f("Last use, accurate to about a minute, or null.", "2026-12-29T14:00:00+00:00")
+    last_used_ip: str | None = f("Address of the last use, or null.", "192.168.1.20")
+
+
+class ApiKeyCreated(ApiKey):
+    key: str = f("The full key. It is never shown again.", "iptv_example-key")
 
 
 class AiTestResult(BaseModel):

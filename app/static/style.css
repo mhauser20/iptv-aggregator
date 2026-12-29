@@ -96,3 +96,7 @@ h1 .ver { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6
 .chat-log ul.changes.undone { color: var(--muted); text-decoration: line-through; }
 #api-docs { color: var(--muted); font-size: 13px; text-decoration: none; }
 #api-docs:hover { color: var(--text); }
+.scroll { overflow-x: auto; }
+.new-key { border: 1px solid var(--ok); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.new-key[hidden] { display: none; }
+#keys-table code { white-space: nowrap; }
