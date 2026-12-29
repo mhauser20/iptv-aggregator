@@ -2,7 +2,7 @@
 
 ## Why
 
-The app has 71 HTTP operations, but nobody can use them from the documentation. FastAPI already generates `/docs`, `/redoc` and `/openapi.json`, yet all 26 JSON request bodies are described only as "an object", no response has a described shape, nothing is grouped, and login is not mentioned. The two pages also load their scripts from public CDNs, so they are blank in a browser without internet access.
+The app has 70 HTTP operations, but nobody can use them from the documentation. FastAPI already generates `/docs`, `/redoc` and `/openapi.json`, yet all 26 JSON request bodies are described only as "an object", no response has a described shape, nothing is grouped, and login is not mentioned. The two pages also load their scripts from public CDNs, so they are blank in a browser without internet access.
 
 ## What Changes
 

@@ -94,3 +94,5 @@ h1 .ver { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6
 .chat-log .msg.ai { align-self: flex-start; background: #222734; }
 .chat-log ul.changes { margin: 6px 0 0; padding-left: 18px; color: var(--ok); font-size: 13px; }
 .chat-log ul.changes.undone { color: var(--muted); text-decoration: line-through; }
+#api-docs { color: var(--muted); font-size: 13px; text-decoration: none; }
+#api-docs:hover { color: var(--text); }

@@ -86,6 +86,10 @@ The system SHALL answer an unusable request body with 400 and an invalid path or
 - **WHEN** a client sends `{}` to `POST /api/streams/{sid}/move`
 - **THEN** the answer is 400 and its `detail` names `channel_id`
 
+#### Scenario: Category rule for an unknown source
+- **WHEN** a client adds or replaces a category rule whose `source_id` does not exist
+- **THEN** the answer is 400 and no rule is changed
+
 #### Scenario: Invalid path id
 - **WHEN** a client requests `/api/channels/abc`
 - **THEN** the answer is 422 with a text `detail`

@@ -4,7 +4,7 @@
 
 See proposal.md for the motivation. What shapes the approach:
 
-- All 71 operations sit in `app/main.py`. Handlers take `data: dict = Body(...)` and depend on which keys are **present** (`if "enabled" in data`), so an update touches only what was sent.
+- All 70 operations sit in `app/main.py`. Handlers take `data: dict = Body(...)` and depend on which keys are **present** (`if "enabled" in data`), so an update touches only what was sent.
 - Handlers return SQLite rows, where flags are `0`/`1`, not booleans. The web UI and possibly user scripts read them as they are.
 - `auth` middleware protects everything except `/healthz` and the token-protected `OUTPUT_PATHS`, so `/docs`, `/redoc`, `/openapi.json` and `/static/` already need the admin login.
 - Checked on the current code: `POST /api/groups/bulk {"ids":["x"]}`, `POST /api/streams/1/move {}` and `POST /api/streams/999/detach` each answer 500. Validation errors return `detail` as a list, which the UI shows as `[object Object]`. Missing required source fields answer 400.
@@ -45,7 +45,7 @@ See proposal.md for the motivation. What shapes the approach:
 
 8. **One validation handler.** For `RequestValidationError`: any problem in the body gives 400 (matching the handlers' own checks), otherwise 422. Answer: `{"detail": "ids.0: must be a whole number", "errors": [{"field", "message"}]}`. The submitted `input` is left out, since it may hold a password.
 
-9. **404 for unknown ids that crash today.** `detach`, `move` and `merge` check that the stream and target channel exist first. Unknown ids in the list of channels to merge stay harmless no-ops, as today.
+9. **404 for unknown ids that crash today.** `detach`, `move` and `merge` check that the stream and target channel exist first. A category rule for an unknown source, which also crashed, answers 400 like an unknown guide source does today. Unknown ids in the list of channels to merge stay harmless no-ops, as today.
 
 ## Risks / Trade-offs
 
