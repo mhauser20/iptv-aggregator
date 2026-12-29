@@ -9,6 +9,7 @@ OUTPUT_DIR = DATA_DIR / "output"
 # Optional HTTP basic auth for the admin UI/API (user "admin").
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 FFPROBE = os.environ.get("FFPROBE", "ffprobe")
+FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 
 
 def ensure_dirs() -> None:

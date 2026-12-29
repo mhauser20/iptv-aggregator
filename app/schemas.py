@@ -30,6 +30,10 @@ def _blank_to_none(v):
     return None if v == "" else v
 
 
+def _to_int(v):
+    return int(v) if isinstance(v, str) and v.isdigit() else v
+
+
 OptInt = Annotated[int | None, BeforeValidator(_blank_to_none)]
 OptFloat = Annotated[float | None, BeforeValidator(_blank_to_none)]
 OptFlag = Annotated[bool | None, BeforeValidator(_blank_to_none)]
@@ -63,7 +67,7 @@ class SourceUpdate(In):
     password: str | None = opt("Xtream password. Sending `********` back keeps the saved one.", "example-password")
     user_agent: str | None = opt("User-Agent for refreshes and tests. Blank uses the default.", "VLC/3.0.20")
     xtream_output: Literal["ts", "m3u8"] | None = opt("Xtream live format: `ts` (default) or `m3u8` (HLS).")
-    max_connections: OptInt = opt("Most connections stream tests may open at once. Default 1.", 1)
+    max_connections: OptInt = opt("Most connections stream tests and the web player may open together. Default 1.", 1)
     priority: OptInt = opt("Higher wins when streams are otherwise equal. Default 0.", 0)
     enabled: OptFlag = opt("Use this source. Default true.", True)
     refresh_hours: OptFloat = opt("Hours between refreshes, 0 for never. Default 12.", 12)
@@ -220,6 +224,10 @@ class SettingsFields(BaseModel):
     api_enabled: OptFlag = opt("Let programs other than the web UI use the API. Can't be changed with an API key.", True)
     api_key_required: OptFlag = opt("Refuse programs that send no API key, even with the admin password. "
                                     "Can't be changed with an API key.", False)
+    player_convert_height: Annotated[Literal[480, 720, 1080] | None, BeforeValidator(_to_int)] = opt(
+        "Web player: most lines of picture for video that has to be converted. Higher needs more CPU.")
+    player_max_conversions: OptInt = opt("Web player: most channels converted at the same time, 0 to never convert.",
+                                         2, ge=0, le=16)
     ai_provider: Literal["", "anthropic", "openai"] | None = opt(
         "Blank for off, `anthropic` for Claude, `openai` for any OpenAI-compatible server such as Ollama.")
     ai_base_url: str | None = opt("Address of the AI server.", "http://192.168.1.20:11434/v1")
@@ -266,6 +274,20 @@ class AiSuggestIn(In):
 class AiChatIn(In):
     model_config = _example({"message": "Hide everything in the Adult group"}, required=("message",))
     message: str | None = opt("What you want, at most 4000 characters.", "Hide everything in the Adult group")
+
+
+class PlayerStart(In):
+    model_config = _example({"channel_id": 10}, ("channel_id",))
+    channel_id: int = opt("Channel to watch.", 10)
+    stream_id: OptInt = opt("Play only this one of its streams. Left out: the best one, with failover.", 101)
+
+
+class PlayerViewIn(In):
+    model_config = _example({"layout": 4, "channels": [10, 11, None, None], "sound": 0, "volume": 0.8})
+    layout: Literal[1, 2, 4, 6, 9] = f("Number of tiles.")
+    channels: list[int | None] = f("Channel id in each tile, null for an empty one.", [10, 11, None, None])
+    sound: int = f("The tile that has the sound, from 0.", 0)
+    volume: float = f("Volume from 0 to 1.", 0.8)
 
 
 # ================================================================ responses
@@ -345,7 +367,7 @@ class Source(BaseModel):
     password: str = f("`********` when one is saved, otherwise blank.", "********")
     user_agent: str | None = f("User-Agent for refreshes and tests.", "")
     xtream_output: str | None = f("Xtream live format.", "ts")
-    max_connections: int | None = f("Most connections stream tests may open.", 1)
+    max_connections: int | None = f("Most connections stream tests and the web player may open together.", 1)
     priority: int | None = f("Higher wins ties.", 0)
     enabled: Flag | None = f("1 when used.", 1)
     refresh_hours: float | None = f("Hours between refreshes.", 12)
@@ -731,3 +753,36 @@ class UpdateInfo(BaseModel):
     local: UpdateLocal
     check: UpdateCheck | None = f("Last check, or null when checks are off.")
     progress: UpdateProgress
+
+
+class PlayerStream(BaseModel):
+    stream_id: int = f("The stream being played.", 101)
+    source_name: str = f("The source it comes from.", "My provider")
+    stream_name: str = f("The provider's name for it.", "US: CNN FHD")
+    height: int | None = f("Lines of picture at the provider, from the last test.", 1080)
+    vcodec: str | None = f("Video codec at the provider, from the last test.", "h264")
+    converted: bool = f("Whether the video is converted for the browser.", False)
+
+
+class PlayerSession(BaseModel):
+    id: str = f("Session id.", "hV3nZk1x0aQb7TgY")
+    channel_id: int = f("The channel.", 10)
+    stream_id: int | None = f("The one stream asked for, or null for the best.")
+    name: str = f("The channel's name.", "CNN")
+    state: Literal["starting", "playing", "reconnecting", "failed"] = f("What it is doing.")
+    message: str = f("Why it isn't playing, or blank.", "")
+    playing: PlayerStream | None = f("The stream in use, or null before the first picture.")
+    playlist: str = f("HLS address of the video, ready when `state` is `playing`.",
+                      "/api/player/sessions/hV3nZk1x0aQb7TgY/live.m3u8")
+
+
+class PlayerTile(BaseModel):
+    id: int = f("Channel id.", 10)
+    name: str = f("Channel name.", "CNN")
+
+
+class PlayerView(BaseModel):
+    layout: Literal[1, 2, 4, 6, 9] = f("Number of tiles.")
+    channels: list[PlayerTile | None] = f("The channel in each tile, null for an empty one.")
+    sound: int = f("The tile that has the sound, from 0.", 0)
+    volume: float = f("Volume from 0 to 1.", 0.8)

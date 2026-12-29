@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -220,6 +221,22 @@ def test_real_answers_match(server, llm, clean, site, install, fake_github, monk
         ok(c.put(f"/api/channels/{cnn}/epg", json={"guides": [{k: g[k] for k in ("epg_source_id", "xml_id")}]}))
         ok(c.put(f"/api/channels/{cnn}/epg", json={"auto": True}))
 
+        # web player
+        pid = ok(c.post("/api/player/sessions", json={"channel_id": cnn}))["id"]
+        end = time.time() + 20
+        while (state := ok(c.get(f"/api/player/sessions/{pid}")))["state"] == "starting" and time.time() < end:
+            time.sleep(0.05)
+        assert state["playing"], state
+        ok(c.get("/api/player/sessions"))
+        hls = c.get(state["playlist"])
+        assert hls.status_code == 200
+        piece = next(x for x in hls.text.splitlines() if x.endswith(".ts"))
+        assert c.get(f"/api/player/sessions/{pid}/{piece}").status_code == 200
+        ok(c.delete(f"/api/player/sessions/{pid}"))
+        assert c.get(f"/api/player/sessions/{pid}").status_code == 404
+        ok(c.put("/api/player/view", json={"layout": 4, "channels": [cnn, None, None, None], "sound": 0, "volume": 1}))
+        ok(c.get("/api/player/view"))
+
         # streams
         s0, s1 = (s["id"] for s in detail["streams"])
         assert ok(c.post(f"/api/streams/{s0}/test"))["status"] == "ok"
@@ -403,6 +420,6 @@ def test_pages_only_load_from_the_app(client):
 
 def test_vendored_files_are_the_recorded_ones():
     rows = re.findall(r"^\| `([^`]+)` .* `([0-9a-f]{64})` \|$", (STATIC / "vendor/VERSIONS.md").read_text(), re.M)
-    assert len(rows) == 3
+    assert len(rows) == 4
     for name, digest in rows:
         assert hashlib.sha256((STATIC / "vendor" / name).read_bytes()).hexdigest() == digest, name

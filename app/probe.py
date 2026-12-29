@@ -1,33 +1,21 @@
 """Stream health checks with ffprobe: is it up, and what resolution/fps/codec.
 
 Providers cap concurrent connections per account, so each source has its own
-limit (sources.max_connections) on top of the global worker count.
+limit (sources.max_connections, shared with the web player) on top of the
+global worker count.
 """
 import json
 import logging
 import subprocess
-import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, db
+from . import config, connections, db
 from .parsers import DEFAULT_UA
 from .sources import now_iso
 
 log = logging.getLogger(__name__)
 
-_source_locks: dict[int, threading.Semaphore] = {}
-_locks_guard = threading.Lock()
 progress = {"running": False, "total": 0, "done": 0, "ok": 0, "dead": 0}
-
-
-def _source_sem(source_id: int, limit: int) -> threading.Semaphore:
-    with _locks_guard:
-        sem = _source_locks.get(source_id)
-        if sem is None or getattr(sem, "_limit", None) != limit:
-            sem = threading.Semaphore(max(1, limit))
-            sem._limit = limit  # type: ignore[attr-defined]
-            _source_locks[source_id] = sem
-        return sem
 
 
 def _fps(rate: str | None) -> float | None:
@@ -98,8 +86,9 @@ def test_stream(stream_id: int) -> dict:
     if s["source_ua"] and not any(k.lower() == "user-agent" for k in headers):
         headers["User-Agent"] = s["source_ua"]
     timeout = int(db.setting("test_timeout_seconds") or 20)
-    with _source_sem(s["source_id"], s["max_connections"] or 1):
-        res = ffprobe(s["url"], headers, timeout)
+    with connections.for_test(s["source_id"], s["max_connections"]) as allowed:
+        res = ffprobe(s["url"], headers, timeout) if allowed else {
+            "status": "unknown", "error": "skipped: all connections of this source are being watched"}
     if res["status"] == "ok":
         db.run(
             """UPDATE streams SET status='ok', width=?, height=?, fps=?, vcodec=?, acodec=?,

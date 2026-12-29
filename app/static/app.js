@@ -43,6 +43,7 @@ function showTab(name) {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${name}`));
   location.hash = name;
   loaders[name]?.();
+  document.dispatchEvent(new CustomEvent("tab", { detail: name }));  // player.js stops and resumes with it
 }
 
 // ------------------------------------------------------------ dashboard / status
@@ -243,7 +244,7 @@ loaders.channels = async (quiet) => {
         <td><input type="checkbox" class="sel" data-id="${c.id}" ${chState.selected.has(c.id) ? "checked" : ""}></td>
         <td class="${c.number ? "" : "muted"}" title="${c.number ? "fixed number" : "automatic number"}">${c.out_number ?? c.number ?? ""}</td>
         <td>${c.logo ? `<img class="logo" loading="lazy" src="${esc(c.logo)}" onerror="this.style.visibility='hidden'">` : ""}</td>
-        <td><a class="link" data-open="${c.id}">${esc(c.name)}</a></td>
+        <td><button class="small" data-play="${c.id}" data-name="${esc(c.name)}" title="Watch" aria-label="Watch ${esc(c.name)}">▶</button> <a class="link" data-open="${c.id}">${esc(c.name)}</a></td>
         <td class="muted">${esc(c.group_title)}</td>
         <td>${c.stream_count} ${health}</td><td>${best}</td>
         <td>${c.epg_channel_id ? `<span class="pill ok" title="${esc(c.epg_channel_id)}">yes</span>` : `<span class="pill warn">none</span>`}</td>
@@ -257,6 +258,7 @@ $("#ch-prev").onclick = () => { if (chState.page > 1) { chState.page--; loaders.
 $("#ch-next").onclick = () => { if (chState.page < chState.pages) { chState.page++; loaders.channels(true); } };
 $("#channels-table").onclick = (e) => {
   const a = e.target.closest("[data-open]"); if (a) openChannel(+a.dataset.open);
+  const w = e.target.closest("[data-play]"); if (w) watchChannel({ id: +w.dataset.play, name: w.dataset.name });
 };
 $("#channels-table").onchange = async (e) => {
   const t = e.target;
@@ -305,7 +307,7 @@ async function openChannel(id) {
       <label>Logo URL <input name="logo" value="${esc(c.logo)}"></label>
       <label>Channel number (blank = auto) <input name="number" type="number" value="${c.number ?? ""}"></label>
       <label class="check"><input type="checkbox" name="enabled" ${c.enabled ? "checked" : ""}> In playlist</label>
-      <div class="span2"><button type="submit">Save</button> <button type="button" id="ch-test">Test all streams</button>
+      <div class="span2"><button type="submit">Save</button> <button type="button" id="ch-watch">▶ Watch</button> <button type="button" id="ch-test">Test all streams</button>
         <span class="muted">Clearing name, group or logo returns to the automatic value.</span></div>
     </form>
     <h3>Guide</h3>
@@ -326,7 +328,8 @@ async function openChannel(id) {
       <td><span class="pill ${s.status === "ok" ? "ok" : s.status === "dead" ? "dead" : ""}">${s.status}</span>${s.check_error ? `<div class="err">${esc(s.check_error)}</div>` : ""}</td>
       <td>${s.height ? `${s.width}×${s.height}${s.fps ? ` @ ${s.fps}` : ""}<div class="muted">${esc(s.vcodec || "")} ${esc(s.acodec || "")}${s.bitrate ? ` · ${(s.bitrate / 1e6).toFixed(1)} Mb/s` : ""}</div>` : ""}</td>
       <td class="muted">${ago(s.checked_at)}</td>
-      <td><button class="small" data-sact="test" data-sid="${s.id}">Test</button>
+      <td><button class="small" data-sact="watch" data-sid="${s.id}" title="Watch this stream">▶</button>
+        <button class="small" data-sact="test" data-sid="${s.id}">Test</button>
         <button class="small" data-sact="prefer" data-sid="${s.id}" data-p="${s.preference ? 0 : 1}">${s.preference ? "Unprefer" : "Prefer"}</button>
         <button class="small" data-sact="detach" data-sid="${s.id}">Split out</button>
         ${s.pinned_channel_id ? `<button class="small" data-sact="unpin" data-sid="${s.id}">Unpin</button>` : ""}</td></tr>`).join("")}
@@ -339,6 +342,7 @@ async function openChannel(id) {
     await put(`/api/channels/${id}`, { name: f.name.value.trim(), group_title: f.group_title.value.trim(), logo: f.logo.value.trim(), number: f.number.value, enabled: f.enabled.checked });
     dlg.close(); loaders.channels();
   };
+  $("#ch-watch").onclick = () => { dlg.close(); watchChannel({ id, name: c.name }); };
   $("#ch-test").onclick = async () => { await post(`/api/channels/${id}/test`); refreshStatus(); setTimeout(() => openChannel(id), 4000); };
   const setGuides = async (list) => {
     await put(`/api/channels/${id}/epg`, { guides: list.map((g) => ({ epg_source_id: g.epg_source_id, xml_id: g.xml_id })) });
@@ -383,6 +387,7 @@ async function openChannel(id) {
   $("#stream-table").onclick = async (e) => {
     const b = e.target.closest("[data-sact]"); if (!b) return;
     const sid = b.dataset.sid;
+    if (b.dataset.sact === "watch") { dlg.close(); return watchChannel({ id, name: c.name }, +sid); }
     if (b.dataset.sact === "test") { b.textContent = "…"; await post(`/api/streams/${sid}/test`); openChannel(id); }
     if (b.dataset.sact === "prefer") { await post(`/api/streams/${sid}/prefer`, { preference: +b.dataset.p }); openChannel(id); }
     if (b.dataset.sact === "unpin") { await post(`/api/streams/${sid}/unpin`); setTimeout(() => openChannel(id), 1500); }
