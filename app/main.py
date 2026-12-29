@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import __version__, ai, ai_chat, api_keys, categories, config, db, epg, jobs, merge, output, plex, probe, public_epg, tuner, updates
+from . import __version__, ai, ai_chat, api_keys, categories, config, db, epg, jobs, merge, output, player, plex, probe, public_epg, tuner, updates
 from . import openapi as oa, schemas as S
 from .openapi import doc, file_answer
 from .parsers import DEFAULT_UA
@@ -34,7 +34,9 @@ async def lifespan(app: FastAPI):
     db.init()
     if os.environ.get("DISABLE_JOBS") != "1":
         jobs.start()
+    player.clean_leftovers()
     yield
+    await asyncio.to_thread(player.stop_all)
 
 
 # operation names in /openapi.json are the handler names
@@ -56,6 +58,7 @@ ChannelId = Annotated[int, PathParam(description="Channel id, from `GET /api/cha
 EpgSourceId = Annotated[int, PathParam(description="Guide source id.")]
 RuleId = Annotated[int, PathParam(description="Category rule id.")]
 KeyId = Annotated[int, PathParam(description="Key id, from `GET /api/keys`.")]
+PlayerId = Annotated[str, PathParam(description="Session id, from `POST /api/player/sessions`.")]
 FilterId = Annotated[int, PathParam(description="Name filter id.")]
 JobName = Annotated[str, _choice("The job.", "refresh_all", "test_streams", "rebuild", param=PathParam)]
 TestScope = Annotated[str, _choice("For `test_streams`: streams of switched-on channels, every stream, or only "
@@ -904,8 +907,8 @@ def get_settings():
 def put_settings(body: S.SettingsUpdate, request: Request):
     """Only the fields you send change; the result is returned. Send `output_token` as `generate` for a new
     token (update the link in your player afterwards). `ai_api_key` and `plex_token` are write-only: blank
-    keeps the saved one and `clear` removes it. The playlist is rebuilt in the background unless only AI or API
-    options changed. A request made with an API key can't change `api_enabled` or `api_key_required`."""
+    keeps the saved one and `clear` removes it. The playlist is rebuilt in the background unless only AI, API or
+    web player options changed. A request made with an API key can't change `api_enabled` or `api_key_required`."""
     data = body.sent()
     for k in ("api_enabled", "api_key_required"):
         if k in data and getattr(request.state, "api_key", None):
@@ -935,12 +938,81 @@ def put_settings(body: S.SettingsUpdate, request: Request):
     if any(k in data and data[k] != cur.get(k) for k in ("ai_provider", "ai_model", "ai_base_url")) \
             and data.get("ai_context_tokens", cur["ai_context_tokens"]) == cur["ai_context_tokens"]:
         data["ai_context_tokens"] = 0
-    same_playlist = all(k.startswith(("ai_", "api_")) for k in data)
+    same_playlist = all(k.startswith(("ai_", "api_", "player_")) for k in data)
     db.set_settings(data)
     if same_playlist:
         return get_settings()
     jobs.enqueue("rebuild")
     return get_settings()
+
+
+# ---------------------------------------------------------------- web player
+
+NO_SESSION = "This player session has ended"
+
+
+@app.post("/api/player/sessions", **doc(oa.PLAYER, "Start watching a channel", S.PlayerSession, (400, 404)))
+def start_player(body: S.PlayerStart):
+    """Opens the channel for a browser and answers before the video is there: ask for the session until `state` is
+    `playing`, then play `playlist` with any HLS player. Sessions of the same channel share one provider
+    connection. A session ends after 90 seconds without a request, so keep reading it or its video."""
+    if body.sent().get("channel_id") is None:
+        raise HTTPException(400, "channel_id is required")
+    return player.start(body.channel_id, body.stream_id) or _no_channel()
+
+
+def _no_channel():
+    raise HTTPException(404, "channel or stream not found")
+
+
+@app.get("/api/player/sessions", **doc(oa.PLAYER, "List who is watching", list[S.PlayerSession]))
+def list_player_sessions():
+    """Every open session, on all devices."""
+    return player.list_sessions()
+
+
+@app.get("/api/player/sessions/{pid}", **doc(oa.PLAYER, "Get a player session", S.PlayerSession, (404,)))
+def get_player_session(pid: PlayerId):
+    """What the session is doing. Reading it also keeps it open."""
+    session = player.get(pid)
+    if not session:
+        raise HTTPException(404, NO_SESSION)
+    return session.info()
+
+
+@app.delete("/api/player/sessions/{pid}", **doc(oa.PLAYER, "Stop watching", S.Ok, (404,)))
+def stop_player(pid: PlayerId):
+    """Closes the provider connection if nobody else watches the channel."""
+    if not player.stop(pid):
+        raise HTTPException(404, NO_SESSION)
+    return {"ok": True}
+
+
+@app.get("/api/player/sessions/{pid}/{name}", **doc(oa.PLAYER, "Get the video", errors=(404,),
+         response_class=Response, responses={200: {"description": "The HLS playlist or a piece of video", "content": {
+             "application/vnd.apple.mpegurl": {"schema": {"type": "string"}},
+             "video/mp2t": {"schema": {"type": "string", "format": "binary"}}}}}))
+def get_player_file(pid: PlayerId, name: Annotated[str, PathParam(
+        description="`live.m3u8`, or a file named in it.", examples=["live.m3u8"])]):
+    """For the HLS player: `live.m3u8` lists the newest pieces, a few seconds each."""
+    data = player.read_file(pid, name)
+    if data is None:
+        raise HTTPException(404, "not there (any more)")
+    return Response(data, media_type="application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/player/view", **doc(oa.PLAYER, "Get the Watch tab's layout", S.PlayerView))
+def get_player_view():
+    """The layout and channels last used on the Watch tab."""
+    return player.view()
+
+
+@app.put("/api/player/view", **doc(oa.PLAYER, "Remember the Watch tab's layout", S.PlayerView, (400,)))
+def put_player_view(body: S.PlayerViewIn):
+    """Only stores it: nothing starts or stops playing."""
+    player.save_view(body.layout, body.channels, body.sound, body.volume)
+    return player.view()
 
 
 # ---------------------------------------------------------------- API keys

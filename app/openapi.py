@@ -11,8 +11,8 @@ from . import schemas
 
 GUIDE_URL = "https://github.com/mhauser20/iptv-aggregator/blob/main/docs/api.md"
 
-STATUS, SOURCES, CATEGORIES, CHANNELS, STREAMS, GUIDE, SETTINGS, KEYS, PLEX, AI, UPDATES, OUTPUTS = (
-    "Status and jobs", "Sources", "Categories", "Channels", "Streams", "Guide", "Settings",
+STATUS, SOURCES, CATEGORIES, CHANNELS, STREAMS, GUIDE, PLAYER, SETTINGS, KEYS, PLEX, AI, UPDATES, OUTPUTS = (
+    "Status and jobs", "Sources", "Categories", "Channels", "Streams", "Guide", "Web player", "Settings",
     "API keys", "Plex", "AI assistant", "Updates", "Player outputs")
 
 TAGS = [
@@ -23,6 +23,7 @@ TAGS = [
     {"name": CHANNELS, "description": "Merged channels: find, rename, renumber, group, merge, switch on or off."},
     {"name": STREAMS, "description": "The provider streams behind each channel."},
     {"name": GUIDE, "description": "Guide (EPG) sources, public guides and programme listings."},
+    {"name": PLAYER, "description": "Watching channels in the web UI, several at once."},
     {"name": SETTINGS, "description": "Every option in the Settings tab."},
     {"name": KEYS, "description": "Keys for programs that use this API. Requests made with a key can't use these."},
     {"name": PLEX, "description": "Live TV in Plex: connect a server and see how the automatic sync is doing."},

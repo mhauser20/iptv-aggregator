@@ -74,6 +74,19 @@ The same panel has two switches:
 Neither affects the web UI, or the player's playlist, guide and stream links. **They don't replace the admin
 password:** without `ADMIN_PASSWORD`, anyone who can reach the server can open the web UI and do everything there.
 
+## Watching a channel
+
+The Watch tab uses these operations; your own page or script can too. A session gives HLS video that browsers and
+players such as VLC understand, and uses one of the provider's connections until you stop it:
+
+```bash
+S=$(curl -s -X POST $HOST/api/player/sessions -H 'Content-Type: application/json' -d '{"channel_id": 10}' | jq -r .id)
+curl -s $HOST/api/player/sessions/$S | jq '{state, message, playlist}'   # repeat until state is "playing"
+curl -s -X DELETE $HOST/api/player/sessions/$S
+```
+
+A session ends by itself after 90 seconds without a request. For an ordinary IPTV player, use the playlist instead.
+
 The TV tuner for Plex (`/plex/<secret>/...`) is not part of the API: it has its own secret address and ignores these
 switches, keys and the password. `GET /api/plex` returns that address, so a read-only key can see it.
 

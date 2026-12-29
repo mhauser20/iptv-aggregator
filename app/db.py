@@ -225,6 +225,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # HTTP API for programs other than the web UI; see main.auth
     "api_enabled": True,
     "api_key_required": False,
+    # web player: height of converted video, and how many conversions may run at once (0 = never convert)
+    "player_convert_height": 720,
+    "player_max_conversions": 2,
     # AI assistant: "" (off) | anthropic | openai (any OpenAI-compatible server, e.g. Ollama)
     "ai_provider": "",
     "ai_base_url": "",
@@ -375,3 +378,10 @@ def set_settings(values: dict[str, Any]) -> None:
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (k, json.dumps(v)),
         )
+
+
+def save_internal(key: str, value: Any) -> None:
+    """Store something the app remembers that is not an option; the settings API never shows these."""
+    assert key.startswith("_")
+    run("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, json.dumps(value)))

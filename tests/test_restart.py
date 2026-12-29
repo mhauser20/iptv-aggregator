@@ -37,6 +37,7 @@ def _snapshot(client) -> dict:
         "epg_sources": client.get("/api/epg-sources").json(),
         "channels": strip(channels, "last_checked"),
         "channel_detail": [client.get(f"/api/channels/{c['id']}").json() for c in channels],
+        "view": client.get("/api/player/view").json(),
         "playlist": client.get("/playlist.m3u").text,
     }
 
@@ -55,6 +56,7 @@ def test_everything_survives_restart(server, fresh_data_dir):
             "strip_country_prefix": False, "hide_dead_channels": True, "new_channels_enabled": False,
             "test_interval_hours": 6, "test_workers": 2, "test_timeout_seconds": 10,
             "epg_days_past": 0, "epg_days_future": 3, "number_start": 100, "update_check": False,
+            "player_convert_height": 480, "player_max_conversions": 1,
         })
         client.put("/api/settings", json={"output_token": "generate"})
         token = client.get("/api/settings").json()["output_token"]
@@ -90,6 +92,8 @@ def test_everything_survives_restart(server, fresh_data_dir):
         client.put("/api/settings", json={"api_key_required": True})
         assert client.get("/api/status", headers={"X-API-Key": read}).status_code == 200
         client.headers.update(ui)
+        client.put("/api/player/view", json={"layout": 4, "channels": [bbc["id"], None, cnn["id"], None], "sound": 2,
+                                             "volume": 0.3})
         before = _snapshot(client)
 
     with _restart() as client:
@@ -107,6 +111,9 @@ def test_everything_survives_restart(server, fresh_data_dir):
     s = after["settings"]
     assert s["output_mode"] == "direct" and s["number_start"] == 100 and s["output_token"] == token
     assert s["update_check"] is False
+    assert s["player_convert_height"] == 480 and s["player_max_conversions"] == 1
+    v = after["view"]
+    assert (v["layout"], v["sound"], v["volume"]) == (4, 2, 0.3) and v["channels"][2]["name"] == "CNN International"
     names = {c["name"]: c for c in after["channels"]}
     assert names["CNN International"]["number"] == 7
     assert not [c for n, c in names.items() if "BBC" in n][0]["enabled"]
