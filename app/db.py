@@ -188,6 +188,13 @@ CREATE TABLE IF NOT EXISTS api_keys (
     last_used_ip TEXT
 );
 
+-- channel numbers in Plex; kept while a channel is hidden, so mappings and recordings stay right
+CREATE TABLE IF NOT EXISTS plex_channels (
+    channel_id INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL UNIQUE,
+    active INTEGER NOT NULL DEFAULT 1  -- 1 = in the lineup now
+);
+
 -- user's order of output groups in the playlist
 CREATE TABLE IF NOT EXISTS group_order (
     name TEXT PRIMARY KEY,
@@ -232,6 +239,18 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_context_tokens": 0,
     # most channels one AI chat reply may change
     "ai_chat_max_changes": 500,
+    # Plex Live TV; see plex.py and tuner.py
+    "plex_enabled": False,
+    "plex_url": "",
+    # never returned by the settings API
+    "plex_token": "",
+    # this app's address as Plex reaches it, set when connecting
+    "plex_app_url": "",
+    # playlist groups to send; empty = all
+    "plex_groups": [],
+    "plex_max_channels": 480,
+    # tuners announced to Plex; 0 = all connections of the enabled sources
+    "plex_tuners": 0,
 }
 
 

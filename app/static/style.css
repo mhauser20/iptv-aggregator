@@ -100,6 +100,11 @@ h1 .ver { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6
 .new-key { border: 1px solid var(--ok); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
 .new-key[hidden] { display: none; }
 #keys-table code { white-space: nowrap; }
+#plex-form fieldset { border: 0; padding: 0; margin: 0; }
+#plex-form legend { color: var(--muted); font-size: 13px; padding: 0; margin-bottom: 4px; }
+#plex-form .pub-list label { flex-direction: row; align-items: center; color: var(--text); }
+#plex-form .pub-list { max-height: 240px; }
+#plex details { margin-top: 10px; }
 /* Watch tab */
 body.watching main { max-width: none; }
 .watch { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 16px; align-items: start; }

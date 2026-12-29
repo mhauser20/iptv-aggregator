@@ -20,6 +20,7 @@ player that reads M3U + XMLTV works.
 | **Output** | `/playlist.m3u` with `tvg-id`, `tvg-name`, `tvg-chno`, `tvg-logo`, `group-title`, `tvg-type="live"`, and the guide link in the header. `/epg.xml.gz` (and `/epg.xml`). |
 | **Watch** | A player in the web UI with multiview: 1, 2, 4, 6 or 9 channels at once, one of them with sound. See [Watch in the browser](#watch-in-the-browser). |
 | **AI assistant** | Optional. In **Settings → AI assistant** pick Claude (Anthropic API key) or a local model on any OpenAI-compatible server (Ollama, LM Studio, or OpenAI itself). **Channels → AI suggestions → Ask AI** sends your enabled channels' names, groups, stream counts and health (never stream links or logins) and gets back channels to hide, merge, move to a group or rename, each with a reason. You can add an instruction such as "hide non-English channels". Nothing changes until you accept a suggestion; accepted ones are ordinary manual edits. **AI chat** (under the suggestions) takes plain requests like "hide everything in the Adult group" or "move all HBO channels to Movies": the AI finds the channels and hides, enables, moves or renames them right away, at most 500 channels per reply; merges it proposes go to AI suggestions. **Undo** reverts the last reply's changes. The API key is stored in the database and never shown again in the UI or API. |
+| **Plex Live TV** | Optional. In **Settings → Plex Live TV** sign in with Plex and pick your server. The app then appears in Plex as a TV tuner with your channels and guide, and keeps Plex up to date by itself; see [Plex](#plex-live-tv). |
 | **Manual fixes** | Rename, regroup, renumber, change logo, merge channels, split a stream out into its own channel, prefer a stream. Edits survive refreshes. |
 
 ### How the playlist links to streams
@@ -51,6 +52,25 @@ The layout and channels are remembered, and nothing plays after opening the page
 - **Delay.** The picture is roughly 5 to 15 seconds behind live. There is no pause or rewind.
 - Video passes through this server, in memory (about 10 to 30 MB per channel, plus ffmpeg itself).
 - iPhones need iOS 17.1 or later.
+
+## Plex Live TV
+
+Open **Settings → Plex Live TV**, check the address your Plex server uses to reach this app, press
+**Sign in with Plex** and pick your server. The first setup can take a few minutes while Plex reads the guide.
+
+- **It stays up to date.** After every source refresh, guide refresh or edit, new channels are added and mapped
+  to their guide in Plex, and removed ones are taken out. Changes to the guide alone are sent at most every
+  3 hours. If Plex is down, the app retries, at least once an hour.
+- **Channel numbers in Plex stay put.** A channel keeps its number when others come and go, so recordings keep
+  pointing at the right channel. A number you set on a channel is used in Plex too.
+- **480 channels by default**, the size Plex setups are known to handle. Pick groups to choose which ones, or
+  raise the limit to at most 700.
+- **Connections.** Each channel watched or recorded uses one connection to your provider, up to the source's
+  **max connections**. When all are in use, Plex says that no tuner is available.
+- The video is passed on unchanged through this server, and a stream that fails is replaced by the channel's
+  next one. Plex converts it when a device can't play it.
+- Give this app a fixed IP address. If it does change, correct it in the panel.
+- The tuner address contains a secret, because Plex can't send a password. Don't share it.
 
 ## Install on Proxmox (LXC)
 

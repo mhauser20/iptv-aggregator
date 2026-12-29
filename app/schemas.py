@@ -237,6 +237,15 @@ class SettingsFields(BaseModel):
     ai_batch_size: OptInt = opt("Channels sent to the AI per request.", 300)
     ai_context_tokens: OptInt = opt("The model's context size in tokens, 0 to learn it automatically.", 0)
     ai_chat_max_changes: OptInt = opt("Most channels one AI chat reply may change.", 500)
+    plex_enabled: OptFlag = opt("Offer the TV tuner to Plex and keep Plex up to date. Off stops both.", False)
+    plex_url: str | None = opt("Address of the Plex server. Set by `POST /api/plex/connect`.",
+                               "http://192.168.1.60:32400")
+    plex_token: str | None = opt("Write-only: always blank in answers. Blank keeps the saved token, `clear` removes "
+                                 "it.", "")
+    plex_app_url: str | None = opt("Address of this app as the Plex server reaches it.", "http://192.168.1.50:8080")
+    plex_groups: list[str] | None = opt("Playlist groups sent to Plex. Empty means all.", ["News"])
+    plex_max_channels: OptInt = opt("Most channels sent to Plex, at most 700.", 480)
+    plex_tuners: OptInt = opt("Tuners Plex may use at once. 0 uses the sources' max connections added up.", 0)
 
 
 class SettingsUpdate(SettingsFields, In):
@@ -264,6 +273,19 @@ class ApiKeyCreate(In):
     access: KeyAccess = Field("read", description="`read` to look things up, `full` to change things too.")
     expires_in_days: Annotated[Annotated[int, Field(ge=1, le=3650)] | None, BeforeValidator(_blank_to_none)] = opt(
         "Days until the key stops working. Leave out for a key that never expires.", 90)
+
+
+class PlexConnect(In):
+    model_config = _example({"server_id": "abc123", "app_url": "http://192.168.1.50:8080"})
+    app_url: str = f("Address of this app as the Plex server reaches it.", "http://192.168.1.50:8080")
+    server_id: str | None = opt("One of your servers, from the sign-in.", "abc123")
+    url: str | None = opt("Address of the Plex server, when connecting by hand.", "http://192.168.1.60:32400")
+    token: str | None = opt("Plex token, when connecting by hand. Blank uses the saved one.", "")
+
+
+class PlexRemove(In):
+    model_config = _example({"forget": False})
+    forget: bool = opt("Disconnect even when Plex can't be reached to delete the tuner there.", False)
 
 
 class AiSuggestIn(In):
@@ -367,7 +389,7 @@ class Source(BaseModel):
     password: str = f("`********` when one is saved, otherwise blank.", "********")
     user_agent: str | None = f("User-Agent for refreshes and tests.", "")
     xtream_output: str | None = f("Xtream live format.", "ts")
-    max_connections: int | None = f("Most connections stream tests and the web player may open together.", 1)
+    max_connections: int | None = f("Most connections stream tests, the web player and Plex may open together.", 1)
     priority: int | None = f("Higher wins ties.", 0)
     enabled: Flag | None = f("1 when used.", 1)
     refresh_hours: float | None = f("Hours between refreshes.", 12)
@@ -613,6 +635,7 @@ class EpgChannel(BaseModel):
 
 class Settings(SettingsFields):
     ai_api_key_set: bool = f("Whether an AI key is saved.", False)
+    plex_token_set: bool = f("Whether a Plex token is saved.", False)
     admin_password_set: bool = f("Whether the web UI needs a password (`ADMIN_PASSWORD`).", True)
 
 
@@ -631,6 +654,39 @@ class ApiKey(BaseModel):
 
 class ApiKeyCreated(ApiKey):
     key: str = f("The full key. It is never shown again.", "iptv_example-key")
+
+
+class PlexStatus(BaseModel):
+    enabled: bool = f("Whether Plex support is on.", True)
+    connected: bool = f("Whether it is on and a server is set.", True)
+    server_name: str | None = f("Name of the server, when known from the sign-in.", "Home")
+    server_url: str = f("Address of the server, or blank.", "http://192.168.1.60:32400")
+    tuner_url: str = f("Address of the TV tuner, or blank before the first connect. Contains a secret.",
+                       "http://192.168.1.50:8080/plex/example-secret")
+    guide_url: str = f("Guide for the tuner, or blank.", "http://192.168.1.50:8080/plex/example-secret/guide.xml")
+    channels: int = f("Channels offered to Plex.", 420)
+    left_out: int = f("Channels left out because of the limit.", 0)
+    tuners: int = f("How many Plex may watch or record at once.", 2)
+    watching: int = f("Streams open through the tuner now.", 0)
+    last_sync: str | None = f("When Plex was last confirmed up to date (UTC).", "2026-12-29T14:00:00+00:00")
+    error: str | None = f("Why the last sync failed, or null.")
+    next_sync: str | None = f("Next automatic check or retry, or null.", "2026-12-29T15:00:00+00:00")
+    signed_in: bool = f("Whether a sign-in is waiting for you to pick a server.", False)
+
+
+class PlexSignIn(BaseModel):
+    url: str = f("Page on plex.tv to open and approve.", "https://app.plex.tv/auth#?clientID=...")
+
+
+class PlexServer(BaseModel):
+    id: str = f("Server id for `POST /api/plex/connect`.", "abc123")
+    name: str = f("Its name in Plex.", "Home")
+    online: bool = f("Whether plex.tv sees it online.", True)
+
+
+class PlexServers(BaseModel):
+    signed_in: bool = f("Whether the sign-in was approved.", True)
+    servers: list[PlexServer] = f("Plex servers you own.")
 
 
 class AiTestResult(BaseModel):

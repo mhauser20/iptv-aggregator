@@ -657,6 +657,81 @@ $("#key-done").onclick = () => { $("#key-new").hidden = true; $("#key-value").va
 const _settingsLoaderApi = loaders.settings;
 loaders.settings = async (quiet) => { await _settingsLoaderApi(quiet); if (!quiet) loadApiAccess(); };
 
+// ------------------------------------------------------------ Plex
+let plexPoll = null;
+async function loadPlex(keepForm) {
+  const p = await api("/api/plex");
+  $("#plex-off").hidden = p.connected; $("#plex-on").hidden = !p.connected;
+  clearTimeout(plexPoll);
+  if (!p.connected) {
+    if (!$("#plex-app").value) $("#plex-app").value = (await api("/api/settings")).base_url || location.origin;
+    return;
+  }
+  const where = p.server_name || p.server_url;
+  $("#plex-status").innerHTML = (p.last_sync
+    ? `<span class="pill ${p.error ? "unknown" : "ok"}">${p.error ? "Retrying" : "Up to date"}</span> ${p.channels.toLocaleString()} channels in <b>${esc(where)}</b>, checked ${ago(p.last_sync)}`
+    : `<span class="pill unknown">Setting up</span> Sending your channels to <b>${esc(where)}</b>. This can take a few minutes.`)
+    + (p.left_out ? `<br>${p.left_out.toLocaleString()} channels were left out because of the limit below.` : "")
+    + `<br><span class="muted">${p.tuners} tuner${p.tuners === 1 ? "" : "s"}, ${p.watching} in use</span>`;
+  $("#plex-error").hidden = !p.error;
+  $("#plex-error").textContent = p.error || "";
+  if ($("#tab-settings").classList.contains("active")) plexPoll = setTimeout(() => loadPlex(true).catch(() => {}), p.last_sync && !p.error ? 30000 : 5000);
+  if (keepForm) return;
+  const [s, groups] = await Promise.all([api("/api/settings"), api("/api/channel-groups")]);
+  const f = $("#plex-form");
+  for (const k of ["plex_max_channels", "plex_tuners", "plex_app_url"]) f.elements[k].value = s[k] ?? "";
+  const picked = new Set(s.plex_groups || []);
+  const names = [...new Set([...groups.map((g) => g.name || "Uncategorized"), ...picked])];
+  $("#plex-groups").innerHTML = names.map((n) => `<label><input type="checkbox" value="${esc(n)}"${picked.has(n) ? " checked" : ""}> ${esc(n)}</label>`).join("");
+}
+async function plexConnect(body) {
+  await post("/api/plex/connect", { app_url: $("#plex-app").value.trim(), ...body });
+  $("#plex-wait").textContent = ""; $("#plex-pick").hidden = true; $("#plex-signin").hidden = false;
+  loadPlex();
+}
+$("#plex-signin").onclick = async () => {
+  const win = window.open("", "_blank"); // opened now, or the browser blocks it as a pop-up
+  let url;
+  try { ({ url } = await post("/api/plex/sign-in")); } catch { win?.close(); return; }
+  if (win) { win.opener = null; win.location = url; }
+  $("#plex-wait").innerHTML = `Waiting for you to approve. <a href="${esc(url)}" target="_blank" rel="noopener">Open the Plex page</a> if it didn't open.`;
+  for (let i = 0; i < 150; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const r = await post("/api/plex/sign-in/check");
+    if (!r.signed_in) continue;
+    $("#plex-wait").textContent = r.servers.length ? "" : "Signed in, but this account owns no Plex server.";
+    $("#plex-server").innerHTML = r.servers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}${s.online ? "" : " (offline)"}</option>`).join("");
+    $("#plex-pick").hidden = !r.servers.length; $("#plex-signin").hidden = !!r.servers.length;
+    return;
+  }
+  $("#plex-wait").textContent = "The sign-in timed out. Try again.";
+};
+$("#plex-connect").onclick = () => plexConnect({ server_id: $("#plex-server").value });
+$("#plex-manual").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  await plexConnect({ url: f.elements.url.value.trim(), token: f.elements.token.value.trim() });
+  f.reset();
+};
+$("#plex-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target.elements;
+  await put("/api/settings", { plex_max_channels: Number(f.plex_max_channels.value) || 480, plex_tuners: Number(f.plex_tuners.value) || 0,
+    plex_app_url: f.plex_app_url.value.trim(), plex_groups: $$("#plex-groups input:checked").map((x) => x.value) });
+  loadPlex();
+};
+$("#plex-sync").onclick = async () => { await post("/api/plex/sync"); setTimeout(() => loadPlex(true), 1500); };
+$("#plex-remove").onclick = async () => {
+  if (!confirm("Remove this app from Plex? Its Live TV channels disappear there and Plex forgets the recordings scheduled on them. Finished recordings and other tuners stay.")) return;
+  try { await post("/api/plex/remove"); } catch {
+    if (!confirm("Plex couldn't be reached to remove the tuner there. Disconnect here anyway? You then have to delete the tuner in Plex yourself.")) return;
+    await post("/api/plex/remove", { forget: true });
+  }
+  $("#plex-app").value = ""; loadPlex();
+};
+const _settingsLoaderPlex = loaders.settings;
+loaders.settings = async (quiet) => { await _settingsLoaderPlex(quiet); loadPlex(quiet).catch(() => {}); };
+
 // ------------------------------------------------------------ AI assistant
 const AI_HINTS = {
   "": "",

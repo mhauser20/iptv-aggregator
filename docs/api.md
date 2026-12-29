@@ -87,6 +87,9 @@ curl -s -X DELETE $HOST/api/player/sessions/$S
 
 A session ends by itself after 90 seconds without a request. For an ordinary IPTV player, use the playlist instead.
 
+The TV tuner for Plex (`/plex/<secret>/...`) is not part of the API: it has its own secret address and ignores these
+switches, keys and the password. `GET /api/plex` returns that address, so a read-only key can see it.
+
 ## Background jobs
 
 Refreshing sources, testing streams and rebuilding the playlist take a while, so the API answers first

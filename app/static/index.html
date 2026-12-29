@@ -96,7 +96,7 @@
         <select name="xtream_output"><option value="ts">MPEG-TS</option><option value="m3u8">HLS</option></select>
       </label>
       <label>User-Agent <input name="user_agent" placeholder="default: VLC"></label>
-      <label title="How many streams your provider allows at once. Shared by stream tests and the Watch tab.">Max connections <input name="max_connections" type="number" min="1" value="1"></label>
+      <label title="How many streams your provider allows at once. Shared by stream tests, the Watch tab and Plex.">Max connections <input name="max_connections" type="number" min="1" value="1"></label>
       <label>Priority <input name="priority" type="number" value="0" title="Higher wins ties when picking the stream to play"></label>
       <label>Refresh every (hours) <input name="refresh_hours" type="number" step="0.5" value="12"></label>
       <label class="check"><input type="checkbox" name="new_groups_enabled" checked> New categories start enabled</label>
@@ -313,6 +313,43 @@
       <button type="submit">Create key</button>
     </form>
     <p class="hint">Send the key in the <code>X-API-Key</code> header. <b>Read only</b> can look things up but not change them. It can still see stream links, which may contain your provider login, and the playlist access token. <b>Full access</b> can change everything except these API settings.</p>
+  </div>
+  <div class="panel" id="plex">
+    <h2>Plex Live TV</h2>
+    <p class="hint">Shows your channels in Plex under Live TV, with guide and recording. Once connected, new channels, removed channels and guide changes reach Plex by themselves. Recording needs a Plex Pass.</p>
+    <div id="plex-off">
+      <div class="form">
+        <label class="span2">This app's address, as your Plex server reaches it <input id="plex-app" placeholder="http://192.168.1.50:8080"></label>
+      </div>
+      <div class="toolbar" style="margin-top:10px">
+        <button class="primary" id="plex-signin">Sign in with Plex</button>
+        <span id="plex-pick" hidden><select id="plex-server" aria-label="Plex server"></select> <button class="primary" id="plex-connect">Connect</button></span>
+        <span id="plex-wait" class="muted" role="status"></span>
+      </div>
+      <details><summary>Connect by hand instead</summary>
+        <form id="plex-manual" class="form" style="margin-top:10px">
+          <label>Plex server address <input name="url" placeholder="http://192.168.1.60:32400" required></label>
+          <label>Plex token <input name="token" type="password" autocomplete="new-password" required></label>
+          <div class="span2"><button type="submit">Connect</button></div>
+        </form>
+      </details>
+    </div>
+    <div id="plex-on" hidden>
+      <p id="plex-status" role="status"></p>
+      <p class="hint warn" id="plex-error" hidden></p>
+      <form id="plex-form" class="form">
+        <label>Most channels to send <input name="plex_max_channels" type="number" min="1" max="700"></label>
+        <label title="How many channels Plex may watch or record at once">Tuners <input name="plex_tuners" type="number" min="0" placeholder="0 = from your sources"></label>
+        <label class="span2">This app's address, as your Plex server reaches it <input name="plex_app_url" required></label>
+        <fieldset class="span2"><legend>Playlist groups to send (none ticked = all)</legend><div id="plex-groups" class="pub-list"></div></fieldset>
+        <div class="span2">
+          <button type="submit" class="primary">Save</button>
+          <button type="button" id="plex-sync">Sync now</button>
+          <button type="button" id="plex-remove" class="danger">Remove from Plex</button>
+        </div>
+      </form>
+      <p class="hint">Tuners: 0 adds up the <b>Max connections</b> of your sources, which also limits how many can watch. Channels you switch off or remap for this tuner inside Plex are set back by the next update, so make those changes here.</p>
+    </div>
   </div>
   <div class="panel" id="ai-settings">
     <h2>AI assistant</h2>

@@ -11,9 +11,9 @@ from . import schemas
 
 GUIDE_URL = "https://github.com/mhauser20/iptv-aggregator/blob/main/docs/api.md"
 
-STATUS, SOURCES, CATEGORIES, CHANNELS, STREAMS, GUIDE, PLAYER, SETTINGS, KEYS, AI, UPDATES, OUTPUTS = (
+STATUS, SOURCES, CATEGORIES, CHANNELS, STREAMS, GUIDE, PLAYER, SETTINGS, KEYS, PLEX, AI, UPDATES, OUTPUTS = (
     "Status and jobs", "Sources", "Categories", "Channels", "Streams", "Guide", "Web player", "Settings",
-    "API keys", "AI assistant", "Updates", "Player outputs")
+    "API keys", "Plex", "AI assistant", "Updates", "Player outputs")
 
 TAGS = [
     {"name": STATUS, "description": "What the app is doing, and starting work by hand."},
@@ -26,6 +26,7 @@ TAGS = [
     {"name": PLAYER, "description": "Watching channels in the web UI, several at once."},
     {"name": SETTINGS, "description": "Every option in the Settings tab."},
     {"name": KEYS, "description": "Keys for programs that use this API. Requests made with a key can't use these."},
+    {"name": PLEX, "description": "Live TV in Plex: connect a server and see how the automatic sync is doing."},
     {"name": AI, "description": "Suggestions and chat. Works only when an AI provider is chosen in the settings."},
     {"name": UPDATES, "description": "Running version and in-app updates."},
     {"name": OUTPUTS, "description": "What your IPTV player reads. These use the access token, not the password."},
