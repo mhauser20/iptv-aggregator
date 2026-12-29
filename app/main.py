@@ -7,14 +7,16 @@ import base64
 import logging
 import secrets
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
-from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Path as PathParam, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, ai, ai_chat, categories, config, db, epg, jobs, merge, output, probe, public_epg, updates
+from . import openapi as oa, schemas as S
+from .openapi import doc, file_answer
 from .parsers import DEFAULT_UA
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -32,7 +34,34 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="IPTV Aggregator", version=__version__, lifespan=lifespan)
+# operation names in /openapi.json are the handler names
+app = FastAPI(title="IPTV Aggregator", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None,
+              generate_unique_id_function=lambda route: route.name)
+oa.setup(app, OUTPUT_PATHS, STATIC)
+
+
+# ---------------------------------------------------------------- parameters
+
+def _choice(description: str, *values: str, param=Query):
+    """Lists the useful values in the docs; the handler decides what to do with others."""
+    return param(description=description, json_schema_extra={"enum": list(values)})
+
+
+SourceId = Annotated[int, PathParam(description="Source id.")]
+StreamId = Annotated[int, PathParam(description="Stream id, from `GET /api/channels/{cid}`.")]
+ChannelId = Annotated[int, PathParam(description="Channel id, from `GET /api/channels`.")]
+EpgSourceId = Annotated[int, PathParam(description="Guide source id.")]
+RuleId = Annotated[int, PathParam(description="Category rule id.")]
+FilterId = Annotated[int, PathParam(description="Name filter id.")]
+JobName = Annotated[str, _choice("The job.", "refresh_all", "test_streams", "rebuild", param=PathParam)]
+TestScope = Annotated[str, _choice("For `test_streams`: streams of switched-on channels, every stream, or only "
+                                   "untested ones.", "enabled", "all", "untested")]
+CatalogKey = Annotated[str, _choice("The catalog.", *public_epg.CATALOGS, param=PathParam)]
+XmlId = Annotated[str, Query(description="Channel id inside the guide.")]
+HoursPast = Annotated[float, Query(description="Hours before now, at most 48.")]
+HoursFuture = Annotated[float, Query(description="Hours after now, at most 336.")]
+PlayName = Annotated[str, PathParam(description="Channel id with an ending such as `.ts`, as in the playlist.",
+                                    examples=["10.ts"])]
 
 
 # ---------------------------------------------------------------- auth
@@ -70,8 +99,9 @@ async def _check_admin(request: Request, call_next):
     return await call_next(request)
 
 
-@app.get("/healthz")
+@app.get("/healthz", **doc(oa.STATUS, "Check that the app is up", S.Ok))
 def healthz():
+    """Always open, for uptime monitors and Docker health checks."""
     return {"ok": True}
 
 
@@ -80,7 +110,7 @@ def healthz():
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
-@app.get("/")
+@app.get("/", include_in_schema=False)
 def index():
     return FileResponse(STATIC / "index.html")
 
@@ -91,8 +121,10 @@ def _base_url(request: Request) -> str:
     return (db.setting("base_url") or str(request.base_url)).rstrip("/")
 
 
-@app.get("/api/status")
-def status(request: Request):
+@app.get("/api/status", **doc(oa.STATUS, "Get status", S.Status))
+def get_status(request: Request):
+    """Counts, running and waiting jobs, stream test progress, and the links for your player.
+    Background work is done when `job.pending` is empty."""
     base = _base_url(request)
     token = db.setting("output_token")
     tq = f"?token={token}" if token else ""
@@ -118,8 +150,10 @@ def status(request: Request):
     }
 
 
-@app.post("/api/jobs/{name}")
-def run_job(name: str, scope: str = "enabled"):
+@app.post("/api/jobs/{name}", **doc(oa.STATUS, "Start a job", S.Queued, (404,)))
+def run_job(name: JobName, scope: TestScope = "enabled"):
+    """`refresh_all` refreshes every source and guide, `test_streams` tests streams, `rebuild` rebuilds the
+    playlist and guide. The answer comes before the work is finished; follow it with `GET /api/status`."""
     if name not in ("rebuild", "refresh_all", "test_streams"):
         raise HTTPException(404, "unknown job")
     args = (scope,) if name == "test_streams" else ()
@@ -138,13 +172,16 @@ def _source_out(s: dict) -> dict:
     return s
 
 
-@app.get("/api/sources")
+@app.get("/api/sources", **doc(oa.SOURCES, "List sources", list[S.Source]))
 def list_sources():
+    """Highest priority first. Passwords are masked, but an M3U `url` may contain your provider login."""
     return [_source_out(s) for s in db.q("SELECT * FROM sources ORDER BY priority DESC, id")]
 
 
-@app.post("/api/sources")
-def create_source(data: dict = Body(...)):
+@app.post("/api/sources", **doc(oa.SOURCES, "Add a source", S.Created, (400,)))
+def create_source(body: S.SourceCreate):
+    """The first refresh and a rebuild run in the background; follow them with `GET /api/status`."""
+    data = body.sent()
     vals = {k: data[k] for k in SOURCE_FIELDS if k in data}
     if not vals.get("name") or not vals.get("url") or vals.get("type") not in ("m3u", "xtream"):
         raise HTTPException(400, "name, type (m3u|xtream) and url are required")
@@ -155,8 +192,11 @@ def create_source(data: dict = Body(...)):
     return {"id": cur.lastrowid}
 
 
-@app.post("/api/sources/upload")
-async def upload_source(name: str = Form(...), file: UploadFile = File(...)):
+@app.post("/api/sources/upload", **doc(oa.SOURCES, "Upload an M3U file", S.Created, (400,)))
+async def upload_source(name: Annotated[str, Form(description="Your name for the source.")],
+                        file: Annotated[UploadFile, File(description="The `.m3u` or `.m3u8` file.")]):
+    """Adds the file as a source that is never refreshed. It is read in the background;
+    follow that with `GET /api/status`."""
     up = config.DATA_DIR / "uploads"
     up.mkdir(parents=True, exist_ok=True)
     dest = up / f"{secrets.token_hex(6)}.m3u"
@@ -168,8 +208,10 @@ async def upload_source(name: str = Form(...), file: UploadFile = File(...)):
     return {"id": cur.lastrowid}
 
 
-@app.put("/api/sources/{sid}")
-def update_source(sid: int, data: dict = Body(...)):
+@app.put("/api/sources/{sid}", **doc(oa.SOURCES, "Change a source", S.Ok, (400,)))
+def update_source(sid: SourceId, body: S.SourceUpdate):
+    """Only the fields you send change. The playlist is rebuilt in the background."""
+    data = body.sent()
     vals = {k: data[k] for k in SOURCE_FIELDS if k in data}
     if vals.get("password") == "********":
         vals.pop("password")
@@ -179,15 +221,18 @@ def update_source(sid: int, data: dict = Body(...)):
     return {"ok": True}
 
 
-@app.delete("/api/sources/{sid}")
-def delete_source(sid: int):
+@app.delete("/api/sources/{sid}", **doc(oa.SOURCES, "Delete a source", S.Ok))
+def delete_source(sid: SourceId):
+    """Deletes the source with its streams, categories and own guide. This can't be undone.
+    The playlist is rebuilt in the background."""
     db.run("DELETE FROM sources WHERE id=?", (sid,))
     jobs.enqueue("rebuild")
     return {"ok": True}
 
 
-@app.post("/api/sources/{sid}/refresh")
-def refresh_source(sid: int):
+@app.post("/api/sources/{sid}/refresh", **doc(oa.SOURCES, "Refresh a source", S.Queued))
+def refresh_source(sid: SourceId):
+    """Reads the provider's channel list again in the background; follow it with `GET /api/status`."""
     jobs.enqueue("refresh_source", sid)
     jobs.enqueue("rebuild")
     return {"queued": True}
@@ -195,8 +240,10 @@ def refresh_source(sid: int):
 
 # ---------------------------------------------------------------- groups & filters
 
-@app.get("/api/groups")
-def list_groups(source_id: int | None = None, search: str = ""):
+@app.get("/api/groups", **doc(oa.CATEGORIES, "List provider categories", list[S.Group]))
+def list_groups(source_id: Annotated[int | None, Query(description="Only this source.")] = None,
+                search: Annotated[str, Query(description="Part of the category name.")] = ""):
+    """Each category with the playlist group it ends up in."""
     sql = ("SELECT g.*, s.name AS source_name FROM groups g JOIN sources s ON s.id=g.source_id "
            "WHERE g.stream_count > 0")
     params: list[Any] = []
@@ -215,18 +262,23 @@ def list_groups(source_id: int | None = None, search: str = ""):
     return rows
 
 
-@app.get("/api/category-rules")
+@app.get("/api/category-rules", **doc(oa.CATEGORIES, "List category rules", list[S.CategoryRule]))
 def list_category_rules():
+    """In the order they are tried. The first match wins."""
     return db.q("""SELECT r.*, s.name AS source_name FROM category_rules r
                    LEFT JOIN sources s ON s.id=r.source_id ORDER BY r.position, r.id""")
 
 
-@app.post("/api/category-rules")
-def add_category_rule(data: dict = Body(...)):
+@app.post("/api/category-rules", **doc(oa.CATEGORIES, "Add a category rule", S.Created, (400,)))
+def add_category_rule(body: S.CategoryRuleCreate):
+    """Maps provider categories to a playlist group, or drops them. The playlist is rebuilt in the background."""
+    data = body.sent()
     try:
         v = categories.validate(data)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if v["source_id"] and not db.one("SELECT id FROM sources WHERE id=?", (v["source_id"],)):
+        raise HTTPException(400, f"unknown source {v['source_id']}")
     pos = (db.one("SELECT MAX(position) AS m FROM category_rules")["m"] or 0) + 1
     if data.get("first"):
         pos = (db.one("SELECT MIN(position) AS m FROM category_rules")["m"] or 0) - 1
@@ -237,27 +289,34 @@ def add_category_rule(data: dict = Body(...)):
     return {"id": cur.lastrowid}
 
 
-@app.put("/api/category-rules/{rid}")
-def update_category_rule(rid: int, data: dict = Body(...)):
+@app.put("/api/category-rules/{rid}", **doc(oa.CATEGORIES, "Replace a category rule", S.Ok, (400,)))
+def update_category_rule(rid: RuleId, body: S.CategoryRuleIn):
+    """Send the whole rule: fields left out go back to their defaults. The playlist is rebuilt in the background."""
+    data = body.sent()
     try:
         v = categories.validate(data)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if v["source_id"] and not db.one("SELECT id FROM sources WHERE id=?", (v["source_id"],)):
+        raise HTTPException(400, f"unknown source {v['source_id']}")
     db.run("UPDATE category_rules SET source_id=?, match_type=?, pattern=?, action=?, target_group=? WHERE id=?",
            (v["source_id"], v["match_type"], v["pattern"], v["action"], v["target_group"], rid))
     jobs.enqueue("rebuild")
     return {"ok": True}
 
 
-@app.delete("/api/category-rules/{rid}")
-def delete_category_rule(rid: int):
+@app.delete("/api/category-rules/{rid}", **doc(oa.CATEGORIES, "Delete a category rule", S.Ok))
+def delete_category_rule(rid: RuleId):
+    """Its categories go back to their own names. The playlist is rebuilt in the background."""
     db.run("DELETE FROM category_rules WHERE id=?", (rid,))
     jobs.enqueue("rebuild")
     return {"ok": True}
 
 
-@app.post("/api/category-rules/reorder")
-def reorder_category_rules(data: dict = Body(...)):
+@app.post("/api/category-rules/reorder", **doc(oa.CATEGORIES, "Reorder category rules", S.Ok, (400,)))
+def reorder_category_rules(body: S.IdsIn):
+    """Send all rule ids, first to try first. The playlist is rebuilt in the background."""
+    data = body.sent()
     ids = [int(i) for i in data.get("ids", [])]
     with db.transaction() as conn:
         conn.executemany("UPDATE category_rules SET position=? WHERE id=?", [(i, rid) for i, rid in enumerate(ids)])
@@ -265,13 +324,17 @@ def reorder_category_rules(data: dict = Body(...)):
     return {"ok": True}
 
 
-@app.get("/api/category-suggestions")
+@app.get("/api/category-suggestions", **doc(oa.CATEGORIES, "Suggest category groups", list[S.CategorySuggestion]))
 def category_suggestions():
+    """Look-alike categories that no rule covers yet, biggest first."""
     return categories.suggestions()
 
 
-@app.post("/api/category-suggestions/accept")
-def accept_category_suggestion(data: dict = Body(...)):
+@app.post("/api/category-suggestions/accept",
+          **doc(oa.CATEGORIES, "Accept a category suggestion", S.RulesAdded, (400,)))
+def accept_category_suggestion(body: S.CategorySuggestionAccept):
+    """Adds one exact rule per category. The playlist is rebuilt in the background."""
+    data = body.sent()
     try:
         n = categories.accept(data.get("target_group", ""), list(data.get("categories", [])))
     except ValueError as e:
@@ -280,9 +343,9 @@ def accept_category_suggestion(data: dict = Body(...)):
     return {"rules_added": n}
 
 
-@app.get("/api/group-order")
+@app.get("/api/group-order", **doc(oa.CATEGORIES, "Get the group order", list[S.GroupOrderItem]))
 def get_group_order():
-    """Output groups in playlist order: ordered ones first, the rest alphabetically."""
+    """Playlist groups: the ones you ordered first, the rest alphabetically."""
     pos = categories.group_positions()
     names = [r["name"] for r in db.q(
         """SELECT DISTINCT group_title AS name FROM channels c
@@ -291,15 +354,20 @@ def get_group_order():
     return [{"name": n, "ordered": n in pos} for n in names]
 
 
-@app.put("/api/group-order")
-def put_group_order(data: dict = Body(...)):
+@app.put("/api/group-order", **doc(oa.CATEGORIES, "Set the group order", list[S.GroupOrderItem], (400,)))
+def put_group_order(body: S.GroupOrderIn):
+    """Replaces the order and returns the result. Automatic channel numbers follow it.
+    The playlist is rebuilt in the background."""
+    data = body.sent()
     categories.set_group_order([str(n) for n in data.get("names", [])])
     jobs.enqueue("rebuild")
     return get_group_order()
 
 
-@app.post("/api/groups/bulk")
-def bulk_groups(data: dict = Body(...)):
+@app.post("/api/groups/bulk", **doc(oa.CATEGORIES, "Switch categories on or off", S.Updated, (400,)))
+def bulk_groups(body: S.GroupsBulk):
+    """Categories that are off are dropped before channels are merged. The playlist is rebuilt in the background."""
+    data = body.sent()
     ids = [int(i) for i in data.get("ids", [])]
     if ids:
         db.run(f"UPDATE groups SET enabled=? WHERE id IN ({','.join('?' * len(ids))})",
@@ -308,13 +376,16 @@ def bulk_groups(data: dict = Body(...)):
     return {"updated": len(ids)}
 
 
-@app.get("/api/filters")
+@app.get("/api/filters", **doc(oa.CATEGORIES, "List name filters", list[S.NameFilter]))
 def list_filters():
+    """Streams whose name matches any of these are left out."""
     return db.q("SELECT * FROM name_filters ORDER BY id")
 
 
-@app.post("/api/filters")
-def add_filter(data: dict = Body(...)):
+@app.post("/api/filters", **doc(oa.CATEGORIES, "Add a name filter", S.Ok, (400,)))
+def add_filter(body: S.FilterIn):
+    """Leaves out every stream whose name matches. The playlist is rebuilt in the background."""
+    data = body.sent()
     pattern = (data.get("pattern") or "").strip()
     try:
         re.compile(pattern)
@@ -327,8 +398,9 @@ def add_filter(data: dict = Body(...)):
     return {"ok": True}
 
 
-@app.delete("/api/filters/{fid}")
-def delete_filter(fid: int):
+@app.delete("/api/filters/{fid}", **doc(oa.CATEGORIES, "Delete a name filter", S.Ok))
+def delete_filter(fid: FilterId):
+    """Streams it left out come back. The playlist is rebuilt in the background."""
     db.run("DELETE FROM name_filters WHERE id=?", (fid,))
     jobs.enqueue("rebuild")
     return {"ok": True}
@@ -336,9 +408,19 @@ def delete_filter(fid: int):
 
 # ---------------------------------------------------------------- channels
 
-@app.get("/api/channels")
-def list_channels(search: str = "", group: str = "", enabled: str = "", health: str = "",
-                  epg: str = "", page: int = 1, size: int = Query(100, le=1000)):
+@app.get("/api/channels", **doc(oa.CHANNELS, "Find channels", S.ChannelPage))
+def list_channels(
+    search: Annotated[str, Query(description="Part of the channel name.")] = "",
+    group: Annotated[str, Query(description="Exact playlist group.")] = "",
+    enabled: Annotated[str, _choice("`1` for channels in the playlist, `0` for switched-off ones.", "", "1", "0")] = "",
+    health: Annotated[str, _choice("`ok`: a stream works. `dead`: all streams failed. `untested`: none works and "
+                                   "some are untested.", "", "ok", "dead", "untested")] = "",
+    epg: Annotated[str, _choice("Channels with (`matched`) or without (`missing`) a guide.",
+                                "", "matched", "missing")] = "",
+    page: Annotated[int, Query(description="Page number, from 1.")] = 1,
+    size: Annotated[int, Query(description="Channels per page, at most 1000.", le=1000)] = 100,
+):
+    """Merged channels that have at least one stream, in pages. All filters are combined."""
     where = ["EXISTS (SELECT 1 FROM streams s WHERE s.channel_id=c.id)"]
     params: list[Any] = []
     if search:
@@ -376,15 +458,17 @@ def list_channels(search: str = "", group: str = "", enabled: str = "", health: 
     return {"total": total, "page": page, "size": size, "items": rows}
 
 
-@app.get("/api/channel-groups")
+@app.get("/api/channel-groups", **doc(oa.CHANNELS, "List playlist groups", list[S.ChannelGroup]))
 def channel_groups():
+    """Every group with its number of channels."""
     return db.q("""SELECT group_title AS name, COUNT(*) AS count, SUM(enabled) AS enabled
                    FROM channels c WHERE EXISTS (SELECT 1 FROM streams s WHERE s.channel_id=c.id)
                    GROUP BY group_title ORDER BY group_title""")
 
 
-@app.get("/api/channels/{cid}")
-def get_channel(cid: int):
+@app.get("/api/channels/{cid}", **doc(oa.CHANNELS, "Get a channel", S.ChannelDetail, (404,)))
+def get_channel(cid: ChannelId):
+    """The channel with its streams (best first) and guides. Stream links can contain your provider login."""
     ch = db.one("SELECT * FROM channels WHERE id=?", (cid,))
     if not ch:
         raise HTTPException(404)
@@ -397,8 +481,11 @@ def get_channel(cid: int):
     return ch
 
 
-@app.put("/api/channels/{cid}")
-def update_channel(cid: int, data: dict = Body(...)):
+@app.put("/api/channels/{cid}", **doc(oa.CHANNELS, "Change a channel", S.Ok, (400, 404)))
+def update_channel(cid: ChannelId, body: S.ChannelUpdate):
+    """Only the fields you send change, and your changes survive refreshes. An unknown id is ignored; 404 comes
+    only with the deprecated guide fields. The playlist is rebuilt in the background."""
+    data = body.sent()
     sets, params = [], []
     for f in ("name", "group_title", "logo"):
         if f in data:
@@ -473,8 +560,8 @@ def _iso_programmes(progs: list[dict]) -> list[dict]:
     return [{**p, "start": p["start"].isoformat(), "stop": p["stop"].isoformat()} for p in progs]
 
 
-@app.get("/api/channels/{cid}/listings")
-def channel_listings(cid: int, hours_past: float = 2, hours_future: float = 24):
+@app.get("/api/channels/{cid}/listings", **doc(oa.GUIDE, "Compare a channel's guides", S.ChannelListings, (404,)))
+def channel_listings(cid: ChannelId, hours_past: HoursPast = 2, hours_future: HoursFuture = 24):
     """What each of the channel's guides lists for the window, and the merged result
     that goes into epg.xml, so guides can be compared side by side."""
     if not db.one("SELECT id FROM channels WHERE id=?", (cid,)):
@@ -490,8 +577,8 @@ def channel_listings(cid: int, hours_past: float = 2, hours_future: float = 24):
     }
 
 
-@app.get("/api/epg-sources/{eid}/listings")
-def guide_channel_listings(eid: int, xml_id: str, hours_past: float = 2, hours_future: float = 24):
+@app.get("/api/epg-sources/{eid}/listings", **doc(oa.GUIDE, "Preview a guide channel", S.GuideListings, (404,)))
+def guide_channel_listings(eid: EpgSourceId, xml_id: XmlId, hours_past: HoursPast = 2, hours_future: HoursFuture = 24):
     """Listings of any one guide channel, to preview it before adding it to a channel."""
     src = db.one("SELECT name FROM epg_sources WHERE id=?", (eid,))
     if not src:
@@ -501,17 +588,20 @@ def guide_channel_listings(eid: int, xml_id: str, hours_past: float = 2, hours_f
             "programmes": _iso_programmes(epg.listings(eid, xml_id, lo, hi))}
 
 
-@app.put("/api/channels/{cid}/epg")
-def put_channel_guides(cid: int, data: dict = Body(...)):
-    """{"guides": [{"epg_source_id", "xml_id"}, ...]} in rank order, [] for no guide,
-    or {"auto": true} to go back to automatic matching."""
+@app.put("/api/channels/{cid}/epg", **doc(oa.GUIDE, "Set a channel's guides", S.ChannelGuides, (400, 404)))
+def put_channel_guides(cid: ChannelId, body: S.ChannelGuidesIn):
+    """Send `guides` in order, an empty list for no guide, or `auto` to go back to automatic matching.
+    The playlist is rebuilt in the background."""
+    data = body.sent()
     _set_guides(cid, data)
     jobs.enqueue("rebuild")
     return {"guides": _channel_guides(cid)}
 
 
-@app.post("/api/channels/bulk")
-def bulk_channels(data: dict = Body(...)):
+@app.post("/api/channels/bulk", **doc(oa.CHANNELS, "Change many channels", S.Updated, (400,)))
+def bulk_channels(body: S.ChannelsBulk):
+    """Switches channels on or off, moves them to a group, or both. The playlist is rebuilt in the background."""
+    data = body.sent()
     ids = [int(i) for i in data.get("ids", [])]
     if data.get("all_in_group") is not None:
         ids = [r["id"] for r in db.q("SELECT id FROM channels WHERE group_title=?", (data["all_in_group"],))]
@@ -525,8 +615,10 @@ def bulk_channels(data: dict = Body(...)):
     return {"updated": len(ids)}
 
 
-@app.post("/api/channels/test")
-def test_selected_channels(data: dict = Body(...)):
+@app.post("/api/channels/test", **doc(oa.CHANNELS, "Test several channels", S.TestQueued, (400,)))
+def test_selected_channels(body: S.IdsIn):
+    """Tests all streams of these channels in the background; follow it with `GET /api/status`."""
+    data = body.sent()
     ids = tuple(sorted({int(i) for i in data.get("ids", [])}))
     if not ids:
         raise HTTPException(400, "no channels selected")
@@ -534,52 +626,75 @@ def test_selected_channels(data: dict = Body(...)):
             "streams": len(jobs.channel_stream_ids(ids))}
 
 
-@app.post("/api/channels/{cid}/merge")
-def merge_into(cid: int, data: dict = Body(...)):
+def _need(table: str, row_id: int) -> None:
+    if not db.one(f"SELECT id FROM {table} WHERE id=?", (row_id,)):
+        raise HTTPException(404, f"{table.rstrip('s')} {row_id} not found")
+
+
+@app.post("/api/channels/{cid}/merge", **doc(oa.CHANNELS, "Merge channels", S.Ok, (400, 404)))
+def merge_into(cid: ChannelId, body: S.IdsIn):
+    """Moves the streams of the channels in `ids` into this one and deletes those channels.
+    To take a stream out again, detach it. The playlist is rebuilt in the background."""
+    data = body.sent()
+    _need("channels", cid)
     merge.merge_channels(cid, [int(i) for i in data.get("ids", [])])
     jobs.enqueue("rebuild")
     return {"ok": True}
 
 
-@app.post("/api/channels/{cid}/test")
-def test_channel(cid: int):
+@app.post("/api/channels/{cid}/test", **doc(oa.CHANNELS, "Test a channel", S.Queued))
+def test_channel(cid: ChannelId):
+    """Tests all its streams in the background; follow it with `GET /api/status`."""
     return {"queued": jobs.enqueue("test_channel", cid)}
 
 
-@app.post("/api/channels/cleanup")
+@app.post("/api/channels/cleanup", **doc(oa.CHANNELS, "Delete empty channels", S.Deleted))
 def cleanup_channels():
+    """Deletes channels that no source offers any more, with your changes to them. This can't be undone."""
     return {"deleted": merge.delete_empty_channels()}
 
 
-@app.post("/api/streams/{sid}/detach")
-def detach(sid: int, data: dict = Body(default={})):
+@app.post("/api/streams/{sid}/detach", **doc(oa.STREAMS, "Split a stream into its own channel", S.Detached, (400, 404)))
+def detach_stream(sid: StreamId, body: S.StreamDetach | None = None):
+    """The stream stays split and is never merged back automatically. The playlist is rebuilt in the background."""
+    data = body.sent() if body else {}
+    _need("streams", sid)
     cid = merge.detach_stream(sid, data.get("name"))
     jobs.enqueue("rebuild")
     return {"channel_id": cid}
 
 
-@app.post("/api/streams/{sid}/move")
-def move(sid: int, data: dict = Body(...)):
-    merge.move_stream(sid, int(data["channel_id"]))
+@app.post("/api/streams/{sid}/move", **doc(oa.STREAMS, "Move a stream to another channel", S.Ok, (400, 404)))
+def move_stream(sid: StreamId, body: S.StreamMove):
+    """The stream stays there through refreshes. The playlist is rebuilt in the background."""
+    data = body.sent()
+    _need("streams", sid)
+    _need("channels", data["channel_id"])
+    merge.move_stream(sid, data["channel_id"])
     jobs.enqueue("rebuild")
     return {"ok": True}
 
 
-@app.post("/api/streams/{sid}/unpin")
-def unpin(sid: int):
+@app.post("/api/streams/{sid}/unpin", **doc(oa.STREAMS, "Undo a move or split", S.Ok))
+def unpin_stream(sid: StreamId):
+    """Lets automatic merging place the stream again. The playlist is rebuilt in the background."""
     db.run("UPDATE streams SET pinned_channel_id=NULL WHERE id=?", (sid,))
     jobs.enqueue("rebuild")
     return {"ok": True}
 
 
-@app.post("/api/streams/{sid}/prefer")
-def prefer(sid: int, data: dict = Body(...)):
+@app.post("/api/streams/{sid}/prefer", **doc(oa.STREAMS, "Prefer a stream", S.Ok, (400,)))
+def prefer_stream(sid: StreamId, body: S.StreamPrefer):
+    """A preferred stream is used before all others of its channel, whatever the tests say."""
+    data = body.sent()
     db.run("UPDATE streams SET preference=? WHERE id=?", (int(data.get("preference", 0)), sid))
     return {"ok": True}
 
 
-@app.post("/api/streams/{sid}/test")
-def test_one(sid: int):
+@app.post("/api/streams/{sid}/test", **doc(oa.STREAMS, "Test a stream now", S.ProbeResult))
+def test_stream(sid: StreamId):
+    """Unlike the other tests this one answers when it is done, which can take as long as the test timeout.
+    An unknown stream answers with status `unknown`."""
     return probe.test_stream(sid)
 
 
@@ -588,8 +703,9 @@ def test_one(sid: int):
 EPG_FIELDS = ("name", "url", "priority", "enabled", "refresh_hours")
 
 
-@app.get("/api/epg-sources")
-def list_epg():
+@app.get("/api/epg-sources", **doc(oa.GUIDE, "List guide sources", list[S.EpgSource]))
+def list_epg_sources():
+    """Highest priority first. Provider guides are added automatically."""
     rows = db.q("SELECT * FROM epg_sources ORDER BY priority DESC, id")
     for r in rows:
         if "password=" in r["url"]:
@@ -597,8 +713,10 @@ def list_epg():
     return rows
 
 
-@app.post("/api/epg-sources")
-def add_epg(data: dict = Body(...)):
+@app.post("/api/epg-sources", **doc(oa.GUIDE, "Add a guide source", S.Created, (400,)))
+def add_epg_source(body: S.EpgSourceCreate):
+    """The guide is downloaded and matched in the background; follow it with `GET /api/status`."""
+    data = body.sent()
     vals = {k: data[k] for k in EPG_FIELDS if k in data}
     if not vals.get("name") or not vals.get("url"):
         raise HTTPException(400, "name and url required")
@@ -609,9 +727,11 @@ def add_epg(data: dict = Body(...)):
     return {"id": cur.lastrowid}
 
 
-@app.put("/api/epg-sources/order")
-def order_epg(data: dict = Body(...)):
-    """{"ids": [...]} top first -> priorities n..1, so the top guide wins ties."""
+@app.put("/api/epg-sources/order", **doc(oa.GUIDE, "Reorder guide sources", S.Ok, (400,)))
+def order_epg_sources(body: S.IdsIn):
+    """Send the guide source ids, most important first. This sets their priorities.
+    The playlist is rebuilt in the background."""
+    data = body.sent()
     ids = [int(i) for i in data.get("ids") or []]
     with db.transaction() as conn:
         for i, eid in enumerate(ids):
@@ -620,8 +740,10 @@ def order_epg(data: dict = Body(...)):
     return {"ok": True}
 
 
-@app.put("/api/epg-sources/{eid}")
-def update_epg(eid: int, data: dict = Body(...)):
+@app.put("/api/epg-sources/{eid}", **doc(oa.GUIDE, "Change a guide source", S.Ok, (400,)))
+def update_epg_source(eid: EpgSourceId, body: S.EpgSourceUpdate):
+    """Only the fields you send change. The playlist is rebuilt in the background."""
+    data = body.sent()
     vals = {k: data[k] for k in EPG_FIELDS if k in data}
     if "url" in vals and "********" in vals["url"]:
         vals.pop("url")
@@ -631,8 +753,10 @@ def update_epg(eid: int, data: dict = Body(...)):
     return {"ok": True}
 
 
-@app.delete("/api/epg-sources/{eid}")
-def delete_epg(eid: int):
+@app.delete("/api/epg-sources/{eid}", **doc(oa.GUIDE, "Delete a guide source", S.Ok))
+def delete_epg_source(eid: EpgSourceId):
+    """Channels that used it fall back to their next guide. This can't be undone.
+    The playlist is rebuilt in the background."""
     with db.transaction() as conn:
         conn.execute("DELETE FROM epg_sources WHERE id=?", (eid,))
         db.sync_primary_guides(conn)
@@ -641,21 +765,25 @@ def delete_epg(eid: int):
     return {"ok": True}
 
 
-@app.post("/api/epg-sources/{eid}/refresh")
-def refresh_epg(eid: int):
+@app.post("/api/epg-sources/{eid}/refresh", **doc(oa.GUIDE, "Refresh a guide source", S.Queued))
+def refresh_epg_source(eid: EpgSourceId):
+    """Downloads it again in the background; follow it with `GET /api/status`."""
     jobs.enqueue("refresh_epg", eid)
     jobs.enqueue("rebuild")
     return {"queued": True}
 
 
-@app.get("/api/public-epg")
+@app.get("/api/public-epg", **doc(oa.GUIDE, "List public guide catalogs", list[S.PublicCatalog]))
 def list_public_catalogs():
+    """Websites with free guides that can be added in one step."""
     return [{"key": k, "title": c["title"], "homepage": c["homepage"], "note": c["note"],
              "refresh_hours": c["refresh_hours"]} for k, c in public_epg.CATALOGS.items()]
 
 
-@app.get("/api/public-epg/{catalog}")
-def public_catalog(catalog: str, refresh: bool = False):
+@app.get("/api/public-epg/{catalog}", **doc(oa.GUIDE, "List the guides in a catalog", S.PublicGuides, (404,)))
+def public_catalog(catalog: CatalogKey,
+                   refresh: Annotated[bool, Query(description="Read the website again now.")] = False):
+    """Read from the website and kept for 6 hours. When the site can't be read, a built-in list is returned."""
     if catalog not in public_epg.CATALOGS:
         raise HTTPException(404, "unknown catalog")
     entries, error = public_epg.catalog(catalog, refresh)
@@ -663,9 +791,11 @@ def public_catalog(catalog: str, refresh: bool = False):
     return {"entries": [{**e, "added": e["url"] in have} for e in entries], "error": error}
 
 
-@app.post("/api/public-epg/{catalog}")
-def add_public_guides(catalog: str, data: dict = Body(...)):
-    """{"ids": [...], "priority": 0, "refresh_hours": 24} -> adds each guide not already added."""
+@app.post("/api/public-epg/{catalog}", **doc(oa.GUIDE, "Add public guides", S.PublicGuidesAdded, (400, 404)))
+def add_public_guides(catalog: CatalogKey, body: S.PublicGuidesAdd):
+    """Adds each guide as a guide source. Unknown ids and guides you already have are skipped.
+    They are downloaded in the background; follow that with `GET /api/status`."""
+    data = body.sent()
     if catalog not in public_epg.CATALOGS:
         raise HTTPException(404, "unknown catalog")
     cat = public_epg.CATALOGS[catalog]
@@ -690,8 +820,10 @@ def add_public_guides(catalog: str, data: dict = Body(...)):
     return {"added": len(added), "ids": added}
 
 
-@app.get("/api/epg-channels")
-def search_epg_channels(search: str = "", limit: int = 50):
+@app.get("/api/epg-channels", **doc(oa.GUIDE, "Search guide channels", list[S.EpgChannel]))
+def search_epg_channels(search: Annotated[str, Query(description="Part of the id or name.")] = "",
+                        limit: Annotated[int, Query(description="Most results to return.")] = 50):
+    """Finds channels in all guide sources by id or name, to use with `PUT /api/channels/{cid}/epg`."""
     return db.q(
         """SELECT x.epg_source_id, x.xml_id, x.display_names, x.icon, s.name AS source_name
            FROM epg_channels x JOIN epg_sources s ON s.id=x.epg_source_id
@@ -702,8 +834,9 @@ def search_epg_channels(search: str = "", limit: int = 50):
 
 # ---------------------------------------------------------------- settings
 
-@app.get("/api/settings")
+@app.get("/api/settings", **doc(oa.SETTINGS, "Get settings", S.Settings))
 def get_settings():
+    """All options. The AI key is never returned, only whether one is saved. The access token is returned."""
     out = {k: v for k, v in db.get_settings().items() if not k.startswith("_")}
     # the AI key is write-only: say whether one is stored, never send it back
     out["ai_api_key_set"] = bool(out.get("ai_api_key"))
@@ -711,8 +844,12 @@ def get_settings():
     return out
 
 
-@app.put("/api/settings")
-def put_settings(data: dict = Body(...)):
+@app.put("/api/settings", **doc(oa.SETTINGS, "Change settings", S.Settings, (400,)))
+def put_settings(body: S.SettingsUpdate):
+    """Only the fields you send change; the result is returned. Send `output_token` as `generate` for a new
+    token (update the link in your player afterwards). `ai_api_key` is write-only: blank keeps the saved key
+    and `clear` removes it. The playlist is rebuilt in the background unless only AI options changed."""
+    data = body.sent()
     if data.get("output_mode") not in (None, "redirect", "proxy", "direct"):
         raise HTTPException(400, "output_mode must be redirect, proxy or direct")
     if data.get("output_token") == "generate":
@@ -746,8 +883,9 @@ def _ai_ready() -> None:
         raise HTTPException(400, "AI assistant is off: choose a provider in Settings → AI assistant")
 
 
-@app.post("/api/ai/test")
+@app.post("/api/ai/test", **doc(oa.AI, "Test the AI connection", S.AiTestResult, (400,)))
 def ai_test():
+    """Sends a short request and waits for the answer. A failure answers 200 with `ok` false and the reason."""
     _ai_ready()
     try:
         return ai.test_connection()
@@ -755,40 +893,53 @@ def ai_test():
         return {"ok": False, "error": str(e)}
 
 
-@app.post("/api/ai/suggest")
-def ai_suggest(data: dict = Body(default={})):
-    """Queue a run that asks the model about every enabled channel."""
+@app.post("/api/ai/suggest", **doc(oa.AI, "Ask for suggestions", S.Queued, (400,)))
+def ai_suggest(body: S.AiSuggestIn | None = None):
+    """Asks the model about every enabled channel, in the background. Nothing changes until you apply a
+    suggestion; read them with `GET /api/ai/suggestions`."""
+    data = body.sent() if body else {}
     _ai_ready()
     instruction = str(data.get("instruction") or "")[:1000]
     return {"queued": jobs.enqueue("ai_suggest", instruction)}
 
 
-@app.get("/api/ai/suggestions")
-def ai_suggestions(status: str = "pending"):
+@app.get("/api/ai/suggestions", **doc(oa.AI, "List suggestions", S.AiSuggestions))
+def ai_suggestions(status: Annotated[str, _choice("Which ones to list.", "pending", "applied", "dismissed",
+                                                 "stale")] = "pending"):
+    """Suggestions with one status, and the progress of a running request."""
     return {"items": ai.list_suggestions(status), "progress": ai.progress,
             "configured": ai.configured()}
 
 
-@app.post("/api/ai/suggestions/apply")
-def ai_apply(data: dict = Body(...)):
+@app.post("/api/ai/suggestions/apply", **doc(oa.AI, "Apply suggestions", S.AiApplied, (400,)))
+def ai_apply(body: S.IdsIn):
+    """Carries out pending suggestions; other ids are skipped. The playlist is rebuilt in the background."""
+    data = body.sent()
     res = ai.apply([int(i) for i in data.get("ids", [])])
     if res["applied"]:
         jobs.enqueue("rebuild")
     return res
 
 
-@app.post("/api/ai/suggestions/dismiss")
-def ai_dismiss(data: dict = Body(...)):
+@app.post("/api/ai/suggestions/dismiss", **doc(oa.AI, "Dismiss suggestions", S.AiDismissed, (400,)))
+def ai_dismiss(body: S.IdsIn):
+    """Removes pending suggestions from the list without changing anything."""
+    data = body.sent()
     return {"dismissed": ai.dismiss([int(i) for i in data.get("ids", [])])}
 
 
-@app.get("/api/ai/chat")
+@app.get("/api/ai/chat", **doc(oa.AI, "Get the chat", S.AiChatHistory))
 def ai_chat_history():
+    """The conversation so far, and whether the last changes can be undone."""
     return {**ai_chat.history(), "configured": ai.configured()}
 
 
-@app.post("/api/ai/chat")
-def ai_chat_send(data: dict = Body(...)):
+@app.post("/api/ai/chat", **doc(oa.AI, "Send a chat message", S.AiChatReply, (400,)))
+def ai_chat_send(body: S.AiChatIn):
+    """The AI changes channels right away, so this acts on your install; undo with
+    `POST /api/ai/chat/undo`. Merges only become suggestions. Answers when the AI is finished, which can
+    take minutes. If the AI fails, the answer is 200 with `error` set."""
+    data = body.sent()
     _ai_ready()
     msg = str(data.get("message") or "").strip()
     if not msg:
@@ -799,14 +950,16 @@ def ai_chat_send(data: dict = Body(...)):
     return res
 
 
-@app.delete("/api/ai/chat")
+@app.delete("/api/ai/chat", **doc(oa.AI, "Start a new chat", S.Ok))
 def ai_chat_reset():
+    """Deletes the conversation. Its changes stay, and can't be undone any more."""
     ai_chat.reset()
     return {"ok": True}
 
 
-@app.post("/api/ai/chat/undo")
+@app.post("/api/ai/chat/undo", **doc(oa.AI, "Undo the last chat changes", S.AiUndone))
 def ai_chat_undo():
+    """Puts back what the last reply changed. Repeat to go further back. The playlist is rebuilt in the background."""
     res = ai_chat.undo()
     if res["undone"]:
         jobs.enqueue("rebuild")
@@ -815,23 +968,27 @@ def ai_chat_undo():
 
 # ---------------------------------------------------------------- updates
 
-@app.get("/api/update")
+@app.get("/api/update", **doc(oa.UPDATES, "Get version and update state", S.UpdateInfo))
 def update_info():
-    """Running version, the last check (running one if due and enabled) and update progress."""
+    """The running version, the last check and update progress. Asks GitHub when the last check is over an
+    hour old, unless update checks are off."""
     check = updates.cached_check()
     if check is None and db.setting("update_check"):
         check = updates.check()
     return {"local": updates.local(), "check": check, "progress": updates.progress()}
 
 
-@app.post("/api/update/check")
+@app.post("/api/update/check", **doc(oa.UPDATES, "Check for updates now", S.UpdateInfo))
 def update_check():
+    """Asks GitHub again, even if the last check is recent."""
     updates.check(force=True)
     return update_info()
 
 
-@app.post("/api/update")
+@app.post("/api/update", **doc(oa.UPDATES, "Install the update", S.UpdateInfo, (409,)))
 def update_start():
+    """Updates the app to the newest version and restarts it, in the background. Answers 409 when this install
+    can't update itself or an update is already running. Follow it with `GET /api/update`."""
     try:
         updates.request()
     except ValueError as e:
@@ -841,9 +998,18 @@ def update_start():
 
 # ---------------------------------------------------------------- outputs for the player
 
-@app.get("/playlist.m3u")
-@app.get("/playlist.m3u8")
-def playlist(request: Request):
+PLAYLIST_DOC = doc(oa.OUTPUTS, "Get the playlist", response_class=Response, responses=file_answer(
+    "audio/x-mpegurl", "The M3U playlist",
+    '#EXTM3U url-tvg="http://192.168.1.50:8080/epg.xml.gz"\n'
+    '#EXTINF:-1 tvg-id="cnn.us" tvg-name="CNN" tvg-chno="1" tvg-type="live" group-title="News",CNN\n'
+    'http://192.168.1.50:8080/play/10.ts\n'))
+
+
+@app.get("/playlist.m3u", **PLAYLIST_DOC)
+@app.get("/playlist.m3u8", operation_id="get_playlist_m3u8", **PLAYLIST_DOC)
+def get_playlist(request: Request):
+    """Every switched-on channel that has a stream, with the guide link in the first line.
+    Add this link to your IPTV player."""
     text, _ = output.build_playlist(str(request.base_url), db.setting("output_token") or "")
     return Response(text, media_type="audio/x-mpegurl",
                     headers={"Content-Disposition": 'inline; filename="playlist.m3u"'})
@@ -856,13 +1022,17 @@ def _epg_file(name: str):
     return path
 
 
-@app.get("/epg.xml")
-def epg_xml():
+@app.get("/epg.xml", **doc(oa.OUTPUTS, "Get the guide", response_class=Response, responses=file_answer(
+    "application/xml", "The XMLTV guide", '<tv><channel id="cnn.us">...</channel></tv>')))
+def get_guide():
+    """The merged XMLTV guide, with only the channels in your playlist."""
     return FileResponse(_epg_file("epg.xml"), media_type="application/xml")
 
 
-@app.get("/epg.xml.gz")
-def epg_xml_gz():
+@app.get("/epg.xml.gz", **doc(oa.OUTPUTS, "Get the guide, compressed", response_class=Response,
+                              responses=file_answer("application/gzip", "The XMLTV guide, gzipped")))
+def get_guide_gz():
+    """The same guide as `/epg.xml`, much smaller. The playlist points players here."""
     path = _epg_file("epg.xml")
     return FileResponse(str(path) + ".gz", media_type="application/gzip")
 
@@ -881,15 +1051,26 @@ def _cid(name: str) -> int:
         raise HTTPException(404, "unknown channel")
 
 
-@app.get("/play/{name}")
-def play(name: str):
+TO_PROVIDER = {302: {"description": "Go to the provider's stream", "headers": {
+    "Location": {"description": "The provider's link", "schema": {"type": "string"}}}}}
+
+
+@app.get("/play/{name}", **doc(oa.OUTPUTS, "Play a channel", errors=(404,), status_code=302,
+                               response_class=RedirectResponse, responses=TO_PROVIDER))
+def play(name: PlayName):
+    """Sends the player to the channel's best stream at this moment. Meant for players: a browser page
+    such as `/docs` can't follow the redirect to another server."""
     best = _pick_streams(_cid(name))[0]
     return RedirectResponse(best["url"], status_code=302)
 
 
-@app.get("/proxy/{name}")
-async def proxy(name: str):
-    """Relay the stream and fail over to the next source if one drops."""
+@app.get("/proxy/{name}", **doc(oa.OUTPUTS, "Play a channel through this server", errors=(404, 502),
+                                response_class=Response,
+                                responses=file_answer("video/mp2t", "The live video, which never ends")
+                                | {302: TO_PROVIDER[302] | {"description": "An HLS stream: go to the provider"}}))
+async def proxy(name: PlayName):
+    """Relays the stream and switches to the next one if it drops. HLS streams are redirected instead.
+    Open it in a player: the answer has no end, so trying it from `/docs` never finishes."""
     sts = await asyncio.to_thread(_pick_streams, _cid(name))
     client = httpx.AsyncClient(follow_redirects=True, verify=False,
                                timeout=httpx.Timeout(15, read=20, connect=8))

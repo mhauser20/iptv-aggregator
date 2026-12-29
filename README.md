@@ -127,10 +127,17 @@ Environment variables:
 
 Everything else is in the **Settings** tab.
 
+## API
+
+The web UI's API is documented by the app itself: **API docs** in the header opens Swagger UI (`/docs`), where
+you can try every operation; `/redoc` is a version for reading and `/openapi.json` is for tools. They work
+offline and use the same password as the web UI. For login, background jobs and copy-paste examples, see the
+[API guide](docs/api.md).
+
 ## Development
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest openapi-spec-validator
 .venv/bin/pytest -q            # needs ffmpeg/ffprobe installed
 .venv/bin/uvicorn app.main:app --reload --port 8080
 ```
@@ -140,5 +147,8 @@ run the whole pipeline: refresh → merge → filter → ffprobe → EPG match �
 
 Layout: `app/parsers.py` (M3U/Xtream), `app/sources.py` (refresh), `app/normalize.py` + `app/merge.py`
 (channel matching), `app/probe.py` (ffprobe), `app/epg.py` (guides), `app/output.py` (playlist,
-stream ranking), `app/jobs.py` (background queue + schedule), `app/main.py` (API + player endpoints),
-`app/static/` (web UI).
+stream ranking), `app/jobs.py` (background queue + schedule), `app/main.py` (API + player endpoints), `app/schemas.py` (request
+and answer shapes), `app/openapi.py` (API description, docs pages), `app/static/` (web UI).
+
+A new endpoint needs a `doc(...)` in its decorator and a docstring; `tests/test_api_docs.py` fails without them,
+or when a real answer doesn't match its documented shape.
