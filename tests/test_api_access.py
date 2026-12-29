@@ -208,6 +208,15 @@ def test_last_use_is_stored_at_most_once_a_minute(client, monkeypatch):
     assert len(writes) == 2
 
 
+def test_new_key_with_the_id_of_a_removed_one(client):
+    kid, key = make()
+    status(client, key)
+    client.delete(f"/api/keys/{kid}")
+    again, key = make()
+    status(client, key)
+    assert again == kid and api_keys.get(again)["last_used_at"]
+
+
 def test_busy_database_does_not_fail_the_request(client, monkeypatch):
     kid, key = make()
 

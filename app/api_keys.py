@@ -49,6 +49,7 @@ def create(name: str, access: str, days: int | None) -> dict:
     expires = (now + timedelta(days=days)).isoformat(timespec="seconds") if days else None
     kid = db.run("INSERT INTO api_keys(name, key_hash, prefix, access, created_at, expires_at) VALUES(?,?,?,?,?,?)",
                  (name, _hash(key), key[:SHOWN], access, now.isoformat(timespec="seconds"), expires)).lastrowid
+    _noted.pop(kid, None)  # SQLite gives a removed key's id to the next one
     return {**get(kid), "key": key}
 
 
