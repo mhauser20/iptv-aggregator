@@ -1,4 +1,5 @@
 """Everything the user sets must still be there after the app (or its LXC) restarts."""
+import re
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -28,6 +29,7 @@ def _snapshot(client) -> dict:
 
     channels = client.get("/api/channels?size=500").json()["items"]
     return {
+        "keys": strip(client.get("/api/keys").json(), "last_used_at", "last_used_ip"),
         "settings": client.get("/api/settings").json(),
         "sources": client.get("/api/sources").json(),
         "groups": client.get("/api/groups").json(),
@@ -82,10 +84,24 @@ def test_everything_survives_restart(server, fresh_data_dir):
         stream = client.get(f"/api/channels/{cnn['id']}").json()["streams"][0]
         client.post(f"/api/streams/{stream['id']}/prefer", json={"preference": 1})
         jobs.rebuild_outputs()
+        ui = {"X-UI-Token": re.search(r'name="ui-token" content="([^"]+)"', client.get("/").text)[1]}
+        read = client.post("/api/keys", json={"name": "Read", "expires_in_days": 30}).json()["key"]
+        full = client.post("/api/keys", json={"name": "Full", "access": "full"}).json()["key"]
+        client.put("/api/settings", json={"api_key_required": True})
+        assert client.get("/api/status", headers={"X-API-Key": read}).status_code == 200
+        client.headers.update(ui)
         before = _snapshot(client)
 
     with _restart() as client:
+        assert client.get("/api/status").status_code == 401  # a key is still required
+        assert client.get("/api/status", headers={"X-API-Key": read}).status_code == 200
+        assert client.post("/api/jobs/rebuild", headers={"X-API-Key": full}).status_code == 200
+        client.headers.update(ui)  # a page that stayed open during the restart
         after = _snapshot(client)
+        client.put("/api/settings", json={"api_enabled": False})
+
+    with _restart() as client:
+        assert client.get("/api/status", headers={"X-API-Key": full}).status_code == 403
 
     assert after == before
     s = after["settings"]

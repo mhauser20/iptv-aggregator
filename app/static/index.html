@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ui-token" content="{{ui_token}}">
 <title>IPTV Aggregator</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -258,6 +259,29 @@
       <p><b>Proxy</b>: video flows through this server, which switches to the next source if one drops. Uses your server's bandwidth.</p>
       <p><b>Direct</b>: the playlist holds the provider links themselves; the player works even if this server is down, but no failover.</p>
     </div>
+  </div>
+  <div class="panel" id="api-access">
+    <h2>API access</h2>
+    <p class="hint">For scripts and other programs, such as Home Assistant. Nothing here affects this web UI or your player's playlist, guide and streams.</p>
+    <p class="hint warn" id="api-open" hidden>No admin password is set, so anyone who can reach this server can open this web UI and do everything in it, whatever you choose here. To set one, add <code>ADMIN_PASSWORD</code> to <code>/etc/iptv-aggregator.env</code> (or your Docker settings) and restart the app.</p>
+    <div class="form">
+      <label class="check"><input type="checkbox" id="api-enabled"> Allow programs to use the API</label>
+      <label class="check"><input type="checkbox" id="api-required"> Require an API key (the admin password alone is no longer enough for programs)</label>
+    </div>
+    <p class="hint warn" id="api-nokey" hidden>No program can use the API until you create a key or switch one on.</p>
+    <h3>API keys</h3>
+    <div class="new-key" id="key-new" hidden>
+      <b>Copy the new key now. It won't be shown again.</b>
+      <div class="copyrow"><input readonly id="key-value" aria-label="New API key"><button data-copy="key-value">Copy</button><button id="key-done">Done</button></div>
+    </div>
+    <div class="scroll"><table class="grid" id="keys-table"></table></div>
+    <form id="key-form" class="toolbar" style="margin-top:10px">
+      <input name="name" placeholder="Name, e.g. Home Assistant" aria-label="Key name" maxlength="100" required>
+      <select name="access" aria-label="Access"><option value="read">Read only</option><option value="full">Full access</option></select>
+      <select name="expires" aria-label="Expiry"><option value="">Never expires</option><option value="30">Expires in 30 days</option><option value="90">Expires in 90 days</option><option value="365">Expires in 1 year</option></select>
+      <button type="submit">Create key</button>
+    </form>
+    <p class="hint">Send the key in the <code>X-API-Key</code> header. <b>Read only</b> can look things up but not change them. It can still see stream links, which may contain your provider login, and the playlist access token. <b>Full access</b> can change everything except these API settings.</p>
   </div>
   <div class="panel" id="ai-settings">
     <h2>AI assistant</h2>

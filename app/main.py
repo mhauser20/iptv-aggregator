@@ -11,10 +11,11 @@ from typing import Annotated, Any
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Path as PathParam, Query, Request, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
-from . import __version__, ai, ai_chat, categories, config, db, epg, jobs, merge, output, probe, public_epg, updates
+from . import __version__, ai, ai_chat, api_keys, categories, config, db, epg, jobs, merge, output, probe, public_epg, updates
 from . import openapi as oa, schemas as S
 from .openapi import doc, file_answer
 from .parsers import DEFAULT_UA
@@ -23,6 +24,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("app")
 
 STATIC = Path(__file__).parent / "static"
+DOCS_PATHS = ("/docs", "/redoc", "/openapi.json")
 OUTPUT_PATHS = ("/playlist.m3u", "/epg.xml", "/play/", "/proxy/")
 
 @asynccontextmanager
@@ -52,6 +54,7 @@ StreamId = Annotated[int, PathParam(description="Stream id, from `GET /api/chann
 ChannelId = Annotated[int, PathParam(description="Channel id, from `GET /api/channels`.")]
 EpgSourceId = Annotated[int, PathParam(description="Guide source id.")]
 RuleId = Annotated[int, PathParam(description="Category rule id.")]
+KeyId = Annotated[int, PathParam(description="Key id, from `GET /api/keys`.")]
 FilterId = Annotated[int, PathParam(description="Name filter id.")]
 JobName = Annotated[str, _choice("The job.", "refresh_all", "test_streams", "rebuild", param=PathParam)]
 TestScope = Annotated[str, _choice("For `test_streams`: streams of switched-on channels, every stream, or only "
@@ -81,7 +84,52 @@ async def auth(request: Request, call_next):
         resp = await _check_admin(request, call_next)
         resp.headers["Cache-Control"] = "no-cache"
         return resp
+    if path.startswith("/api/") or path in DOCS_PATHS:
+        return await _check_api(request, call_next)
     return await _check_admin(request, call_next)
+
+
+def _refuse(status: int, detail: str, headers: dict | None = None) -> JSONResponse:
+    return JSONResponse({"detail": detail}, status_code=status, headers=headers)
+
+
+def _sent_key(request: Request) -> str | None:
+    key = request.headers.get("x-api-key")
+    if key is None:
+        scheme, _, rest = request.headers.get("authorization", "").partition(" ")
+        key = rest if scheme.lower() == "bearer" else None
+    return None if key is None else key.strip()
+
+
+async def _check_api(request: Request, call_next):
+    """The web UI only needs the admin password, so no API setting can lock the user out of it.
+    Everything else also has to pass the API switches and, when it sends a key, the key's rules."""
+    path = request.url.path
+    page, known = request.headers.get("x-ui-token"), db.setting("_ui_token")
+    if page and known and api_keys.same(page, known):
+        return await _check_admin(request, call_next)
+    if not db.setting("api_enabled"):
+        return _refuse(403, "The API is switched off in Settings, API access")
+    if path in ("/docs", "/redoc"):
+        return await _check_admin(request, call_next)
+    sent = _sent_key(request)
+    if sent is None:
+        if db.setting("api_key_required") and path != "/openapi.json":  # /docs loads that file without a key
+            return _refuse(401, "An API key is needed: send it in the X-API-Key header")
+        return await _check_admin(request, call_next)
+
+    key, problem = api_keys.check(sent)
+    if key is None:
+        return _refuse(401, problem)
+    if path == oa.KEY_PATH or path.startswith(oa.KEY_PATH + "/"):
+        return _refuse(403, "API keys can't be managed with an API key")
+    if key["access"] != "full" and request.method not in ("GET", "HEAD"):
+        return _refuse(403, "This API key is read only")
+    request.state.api_key = key["id"]
+    resp = await call_next(request)
+    if api_keys.use_is_due(key["id"]):
+        resp.background = BackgroundTask(api_keys.note_use, key["id"], request.client.host if request.client else "")
+    return resp
 
 
 async def _check_admin(request: Request, call_next):
@@ -95,7 +143,7 @@ async def _check_admin(request: Request, call_next):
             except Exception:
                 ok = False
         if not ok:
-            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="iptv-aggregator"'})
+            return _refuse(401, "Wrong or missing password", {"WWW-Authenticate": 'Basic realm="iptv-aggregator"'})
     return await call_next(request)
 
 
@@ -112,7 +160,10 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 @app.get("/", include_in_schema=False)
 def index():
-    return FileResponse(STATIC / "index.html")
+    page = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{ui_token}}", api_keys.ui_token())
+    if not db.setting("api_enabled"):
+        page = page.replace('<a id="api-docs"', '<a id="api-docs" hidden')
+    return HTMLResponse(page)
 
 
 # ---------------------------------------------------------------- status
@@ -841,15 +892,22 @@ def get_settings():
     # the AI key is write-only: say whether one is stored, never send it back
     out["ai_api_key_set"] = bool(out.get("ai_api_key"))
     out["ai_api_key"] = ""
+    out["admin_password_set"] = api_keys.password_set()
     return out
 
 
 @app.put("/api/settings", **doc(oa.SETTINGS, "Change settings", S.Settings, (400,)))
-def put_settings(body: S.SettingsUpdate):
+def put_settings(body: S.SettingsUpdate, request: Request):
     """Only the fields you send change; the result is returned. Send `output_token` as `generate` for a new
     token (update the link in your player afterwards). `ai_api_key` is write-only: blank keeps the saved key
-    and `clear` removes it. The playlist is rebuilt in the background unless only AI options changed."""
+    and `clear` removes it. The playlist is rebuilt in the background unless only AI or API
+    options changed. A request made with an API key can't change `api_enabled` or `api_key_required`."""
     data = body.sent()
+    for k in ("api_enabled", "api_key_required"):
+        if k in data and getattr(request.state, "api_key", None):
+            raise HTTPException(403, f"{k} can't be changed with an API key")
+        if data.get(k, True) is None:  # blank must not read as "off"
+            data.pop(k)
     if data.get("output_mode") not in (None, "redirect", "proxy", "direct"):
         raise HTTPException(400, "output_mode must be redirect, proxy or direct")
     if data.get("output_token") == "generate":
@@ -862,18 +920,48 @@ def put_settings(body: S.SettingsUpdate):
             data["ai_api_key"] = ""
         elif key:  # empty keeps the stored key
             data["ai_api_key"] = key
-    data.pop("ai_api_key_set", None)
     # a different model or server has its own context window: forget the learned one
     cur = db.get_settings()
     if any(k in data and data[k] != cur.get(k) for k in ("ai_provider", "ai_model", "ai_base_url")) \
             and data.get("ai_context_tokens", cur["ai_context_tokens"]) == cur["ai_context_tokens"]:
         data["ai_context_tokens"] = 0
-    ai_only = all(k.startswith("ai_") for k in data)
+    same_playlist = all(k.startswith(("ai_", "api_")) for k in data)
     db.set_settings(data)
-    if ai_only:  # AI settings don't touch the playlist
+    if same_playlist:
         return get_settings()
     jobs.enqueue("rebuild")
     return get_settings()
+
+
+# ---------------------------------------------------------------- API keys
+
+@app.get("/api/keys", **doc(oa.KEYS, "List API keys", list[S.ApiKey]))
+def list_api_keys():
+    """Every key with its access, expiry and last use. Only the first characters of a key are shown."""
+    return api_keys.list_keys()
+
+
+@app.post("/api/keys", **doc(oa.KEYS, "Create an API key", S.ApiKeyCreated, (400,)))
+def create_api_key(body: S.ApiKeyCreate):
+    """The answer holds the full `key`. Save it now: it can't be shown again."""
+    return api_keys.create(body.name, body.access, body.expires_in_days)
+
+
+@app.put("/api/keys/{kid}", **doc(oa.KEYS, "Change an API key", S.ApiKey, (400, 404)))
+def update_api_key(kid: KeyId, body: S.ApiKeyUpdate):
+    """Only the fields you send change. The expiry can't be changed; create a new key instead."""
+    api_keys.update(kid, body.sent())
+    return api_keys.get(kid) or _missing_key(kid)
+
+
+@app.delete("/api/keys/{kid}", **doc(oa.KEYS, "Remove an API key", S.Ok, (404,)))
+def delete_api_key(kid: KeyId):
+    """Programs that use it are refused from now on. This can't be undone."""
+    return {"ok": True} if api_keys.delete(kid) else _missing_key(kid)
+
+
+def _missing_key(kid: int):
+    raise HTTPException(404, f"API key {kid} not found")
 
 
 # ---------------------------------------------------------------- AI assistant

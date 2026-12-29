@@ -94,7 +94,8 @@ def test_request_models_have_working_examples():
 def test_login_is_described():
     sec = {(m, p): op["security"] for m, p, op in OPS}
     assert sec["get", "/healthz"] == []
-    assert sec["get", "/api/sources"] == [{}, {"basic": []}]
+    assert sec["get", "/api/sources"] == [{}, {"basic": []}, {"key": []}]
+    assert sec["get", "/api/keys"] == [{}, {"basic": []}]
     assert sec["get", "/play/{name}"] == sec["get", "/epg.xml.gz"] == [{}, {"token": []}]
     play = SPEC["paths"]["/play/{name}"]["get"]["responses"]
     assert set(play) == {"302", "401", "404"}
@@ -255,6 +256,16 @@ def test_real_answers_match(server, llm, clean, site, install, fake_github, monk
         ok(c.post("/api/ai/suggestions/dismiss", json={"ids": [items[0]["id"]]}))
         ok(c.post("/api/ai/suggestions/apply", json={"ids": [items[0]["id"]]}))
         ok(c.delete("/api/ai/chat"))
+
+        # API keys
+        k = ok(c.post("/api/keys", json={"name": "Script", "access": "read", "expires_in_days": 30}))
+        assert c.get("/api/status", headers={"X-API-Key": k["key"]}).status_code == 200
+        assert c.post("/api/jobs/rebuild", headers={"X-API-Key": k["key"]}).status_code == 403
+        assert c.get("/api/status", headers={"X-API-Key": "nope"}).status_code == 401
+        assert ok(c.get("/api/keys"))[0]["last_used_at"]
+        ok(c.put(f"/api/keys/{k['id']}", json={"enabled": False}))
+        ok(c.delete(f"/api/keys/{k['id']}"))
+        assert c.delete(f"/api/keys/{k['id']}").status_code == 404
 
         # updates
         ok(c.get("/api/update"))

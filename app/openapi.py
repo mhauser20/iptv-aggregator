@@ -11,9 +11,9 @@ from . import schemas
 
 GUIDE_URL = "https://github.com/mhauser20/iptv-aggregator/blob/main/docs/api.md"
 
-STATUS, SOURCES, CATEGORIES, CHANNELS, STREAMS, GUIDE, SETTINGS, AI, UPDATES, OUTPUTS = (
+STATUS, SOURCES, CATEGORIES, CHANNELS, STREAMS, GUIDE, SETTINGS, KEYS, AI, UPDATES, OUTPUTS = (
     "Status and jobs", "Sources", "Categories", "Channels", "Streams", "Guide", "Settings",
-    "AI assistant", "Updates", "Player outputs")
+    "API keys", "AI assistant", "Updates", "Player outputs")
 
 TAGS = [
     {"name": STATUS, "description": "What the app is doing, and starting work by hand."},
@@ -24,6 +24,7 @@ TAGS = [
     {"name": STREAMS, "description": "The provider streams behind each channel."},
     {"name": GUIDE, "description": "Guide (EPG) sources, public guides and programme listings."},
     {"name": SETTINGS, "description": "Every option in the Settings tab."},
+    {"name": KEYS, "description": "Keys for programs that use this API. Requests made with a key can't use these."},
     {"name": AI, "description": "Suggestions and chat. Works only when an AI provider is chosen in the settings."},
     {"name": UPDATES, "description": "Running version and in-app updates."},
     {"name": OUTPUTS, "description": "What your IPTV player reads. These use the access token, not the password."},
@@ -35,8 +36,10 @@ New here? The [API guide]({GUIDE_URL}) has copy-paste examples.
 
 **This page is live.** Requests you send with *Try it out* act on this install, including deletes.
 
-**Login.** `/api/...` needs HTTP basic login (user `admin`) when `ADMIN_PASSWORD` is set. The player outputs
-need `?token=...` instead when an access token is set. If neither is set, everything is open.
+**Login.** `/api/...` needs HTTP basic login (user `admin`) when `ADMIN_PASSWORD` is set, or
+an API key in the `X-API-Key` header (`Authorization: Bearer <key>` works too). Keys are made in Settings, where
+you can also require one or switch the API off. A read-only key can only send `GET` requests. The player outputs
+need `?token=...` instead when an access token is set.
 
 **Background jobs.** Refreshes, tests and playlist rebuilds run after the answer is sent.
 Follow them with `GET /api/status`: work is done when `job.pending` is empty.
@@ -46,6 +49,8 @@ Follow them with `GET /api/status`: work is done when `job.pending` is empty.
 **Values.** Flags in answers are `0` or `1`; requests take `true`/`false` as well. Unknown fields are ignored.
 Updates and deletes of an id that does not exist answer normally and change nothing, unless a 404 is listed.
 """
+
+KEY_PATH = "/api/keys"  # never open to requests made with a key
 
 ERRORS = {
     400: "The request can't be used; `detail` says why",
@@ -85,7 +90,10 @@ def _finish(schema: dict, output_paths: tuple[str, ...]) -> dict:
     parts = schema.setdefault("components", {})
     parts["securitySchemes"] = {
         "basic": {"type": "http", "scheme": "basic",
-                  "description": "User `admin` and your `ADMIN_PASSWORD`. Only needed when that is set."},
+                  "description": "User `admin` and your `ADMIN_PASSWORD`. Only needed when that is set. Not enough "
+                                 "when an API key is required."},
+        "key": {"type": "apiKey", "in": "header", "name": "X-API-Key",
+                "description": "A key from Settings, API access. Also accepted as `Authorization: Bearer`."},
         "token": {"type": "apiKey", "in": "query", "name": "token",
                   "description": "The access token from Settings. Only needed when one is set."},
     }
@@ -103,10 +111,14 @@ def _finish(schema: dict, output_paths: tuple[str, ...]) -> dict:
                 op["security"] = []
                 continue
             output = path.startswith(output_paths)
-            op["security"] = [{}, {"token" if output else "basic": []}]
+            op["security"] = [{}, {"token": []}] if output else [{}, {"basic": []}]
+            if not output and not path.startswith(KEY_PATH):
+                op["security"].append({"key": []})
             answers["401"] = ({"description": "Bad or missing token",
                                "content": {"text/plain": {"schema": {"type": "string"}}}} if output else
-                              {"description": "Wrong or missing password"})
+                              _error(401, "Wrong or missing password or API key"))
+            if not output:
+                answers["403"] = _error(403, "The API is switched off, or an API key is not allowed to do this")
             op["responses"] = dict(sorted(answers.items()))
     return schema
 

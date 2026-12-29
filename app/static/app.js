@@ -3,13 +3,16 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+// marks requests as the web UI's own, so the API access settings never lock it out
+const UI_TOKEN = $('meta[name="ui-token"]').content;
+const uiFetch = (path, opts = {}) => fetch(path, { ...opts, headers: { ...(opts.headers || {}), "X-UI-Token": UI_TOKEN } });
 async function api(path, opts = {}) {
   const o = { ...opts, headers: { ...(opts.headers || {}) } };
   if (o.body && !(o.body instanceof FormData)) {
     o.headers["Content-Type"] = "application/json";
     o.body = JSON.stringify(o.body);
   }
-  const r = await fetch(path, o);
+  const r = await uiFetch(path, o);
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch {}
@@ -46,7 +49,7 @@ function showTab(name) {
 let lastJob = null;
 async function refreshStatus() {
   let st;
-  try { st = await (await fetch("/api/status")).json(); } catch { return; }
+  try { st = await (await uiFetch("/api/status")).json(); } catch { return; }
   const c = st.counts;
   $("#stats").innerHTML = [
     ["Sources", c.sources], ["Streams", c.streams], ["Working streams", c.streams_ok],
@@ -68,7 +71,9 @@ async function refreshStatus() {
 setInterval(refreshStatus, 3000);
 loaders.dashboard = refreshStatus;
 $$("[data-copy]").forEach((b) => b.addEventListener("click", () => {
-  const i = $("#" + b.dataset.copy); i.select(); navigator.clipboard?.writeText(i.value);
+  const i = $("#" + b.dataset.copy); i.select();
+  // browsers only offer the clipboard API on https and localhost
+  if (navigator.clipboard) navigator.clipboard.writeText(i.value); else document.execCommand("copy");
   b.textContent = "Copied"; setTimeout(() => (b.textContent = "Copy"), 1200);
 }));
 $("#btn-refresh-all").onclick = () => post("/api/jobs/refresh_all").then(refreshStatus);
@@ -586,6 +591,67 @@ $("#gen-token").onclick = async () => {
   await put("/api/settings", { output_token: "generate" }); loaders.settings(); refreshStatus();
 };
 
+// ------------------------------------------------------------ API access
+let apiKeys = [];
+const keyWorks = (k) => k.enabled && !k.expired;
+async function loadApiAccess() {
+  const [s, keys] = await Promise.all([api("/api/settings"), api("/api/keys")]);
+  apiKeys = keys;
+  $("#api-enabled").checked = !!s.api_enabled;
+  $("#api-required").checked = !!s.api_key_required;
+  $("#api-required").disabled = !s.api_enabled;
+  $("#api-open").hidden = s.admin_password_set;
+  $("#api-nokey").hidden = !(s.api_enabled && s.api_key_required && !keys.some(keyWorks));
+  $("#api-docs").hidden = !s.api_enabled;
+  const day = (iso) => new Date(iso).toLocaleDateString();
+  $("#keys-table").innerHTML = !keys.length ? `<tr><td class="muted">No keys yet.</td></tr>` :
+    `<tr><th>Name</th><th>Key</th><th>Access</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr>` +
+    keys.map((k) => `<tr class="${keyWorks(k) ? "" : "off"}">
+      <td>${esc(k.name)}</td><td><code>${esc(k.prefix)}…</code></td>
+      <td><select data-key="${k.id}" aria-label="Access of ${esc(k.name)}"><option value="read">Read only</option><option value="full"${k.access === "full" ? " selected" : ""}>Full access</option></select></td>
+      <td>${day(k.created_at)}</td>
+      <td>${k.expired ? `<span class="pill dead">Expired</span>` : k.expires_at ? day(k.expires_at) : "never"}</td>
+      <td>${ago(k.last_used_at)}${k.last_used_ip ? `<div class="muted">${esc(k.last_used_ip)}</div>` : ""}</td>
+      <td><button class="small" data-act="toggle" data-id="${k.id}">${k.enabled ? "Switch off" : "Switch on"}</button>
+          <button class="small" data-act="rename" data-id="${k.id}">Rename</button>
+          <button class="small danger" data-act="remove" data-id="${k.id}">Remove</button></td></tr>`).join("");
+}
+// save, then show what the server really has, also when saving failed
+const apiSave = (request) => request.catch(() => {}).then(loadApiAccess);
+$("#api-enabled").onchange = (e) => {
+  if (!e.target.checked && !confirm("Switch the API off? Scripts and other programs that use it stop working. This web UI and your player are not affected.")) { e.target.checked = true; return; }
+  apiSave(put("/api/settings", { api_enabled: e.target.checked }));
+};
+$("#api-required").onchange = (e) => {
+  if (e.target.checked && !apiKeys.some(keyWorks) && !confirm("You have no working API key, so no program can use the API until you create one. Continue?")) { e.target.checked = false; return; }
+  apiSave(put("/api/settings", { api_key_required: e.target.checked }));
+};
+$("#keys-table").onchange = (e) => {
+  if (e.target.dataset.key) apiSave(put(`/api/keys/${e.target.dataset.key}`, { access: e.target.value }));
+};
+$("#keys-table").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const k = apiKeys.find((x) => x.id == b.dataset.id);
+  if (b.dataset.act === "toggle") apiSave(put(`/api/keys/${k.id}`, { enabled: !k.enabled }));
+  if (b.dataset.act === "rename") {
+    const name = prompt("Name of the key", k.name)?.trim();
+    if (name) apiSave(put(`/api/keys/${k.id}`, { name }));
+  }
+  if (b.dataset.act === "remove" && confirm(`Remove the key "${k.name}"? Programs that use it stop working. This can't be undone.`)) apiSave(del(`/api/keys/${k.id}`));
+};
+$("#key-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const k = await post("/api/keys", { name: f.elements.name.value, access: f.access.value,
+    expires_in_days: f.expires.value ? Number(f.expires.value) : null });
+  f.reset();
+  $("#key-value").value = k.key; $("#key-new").hidden = false;
+  loadApiAccess();
+};
+$("#key-done").onclick = () => { $("#key-new").hidden = true; $("#key-value").value = ""; };
+const _settingsLoaderApi = loaders.settings;
+loaders.settings = async (quiet) => { await _settingsLoaderApi(quiet); if (!quiet) loadApiAccess(); };
+
 // ------------------------------------------------------------ AI assistant
 const AI_HINTS = {
   "": "",
@@ -783,7 +849,7 @@ function renderUpdate(u) {
   return busy;
 }
 async function loadUpdate(path = "/api/update", method = "GET") {
-  const r = await fetch(path, { method });
+  const r = await uiFetch(path, { method });
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch {}
@@ -797,7 +863,7 @@ function pollUpdate() {
   if (updPolling) return;
   updPolling = setInterval(async () => {
     let u;
-    try { u = await (await fetch("/api/update")).json(); } catch { return; }  // restarting
+    try { u = await (await uiFetch("/api/update")).json(); } catch { return; }  // restarting
     const busy = renderUpdate(u);
     if (busy) return;
     clearInterval(updPolling); updPolling = null;
