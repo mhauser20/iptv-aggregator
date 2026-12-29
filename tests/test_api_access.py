@@ -233,3 +233,5 @@ def test_web_ui_marks_all_its_requests():
     js = (STATIC / "app.js").read_text()
     # besides the wrapper itself, only the open health check is fetched directly
     assert re.findall(r"(?<!ui)\bfetch\(([^,)]+)", js) == ["path", '"/healthz"']
+    player = (STATIC / "player.js").read_text()
+    assert not re.search(r"(?<!ui)\bfetch\(", player) and 'setRequestHeader("X-UI-Token"' in player

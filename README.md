@@ -14,10 +14,11 @@ player that reads M3U + XMLTV works.
 | **Merging** | `US: CNN HD`, `\|US\| CNN FHD` and `CNN (1080p)` become one channel **CNN** with three streams. Matching ignores country tags and quality words, and can also join streams that share a `tvg-id`. Channels matched to the same guide channel (by `tvg-id`, an exact guide name, or your own guide choice) are merged too; turn this off with **Settings → Merge channels that match the same guide channel** (`merge_by_epg`). Loose guide-name matches never merge. `+1`, `East`/`West` and similar stay separate. A guide merge stays until you split a stream out, and a split stream is never merged back automatically. |
 | **Filtering** | Turn whole categories on/off per source, add regex name filters (e.g. `24/7`), switch single channels off. |
 | **Categories** | Every provider names its categories differently (`SPORTS`, `US Sports`, `\|US\| SPORTS HD`). On the **Categories** page, **category rules** map them to the groups you want (exact name or regex, optionally for one source, or drop them). **Suggested groups** spots look-alike categories across providers and adds the rules in one click. **Group order** sets the order groups appear in IPTV Deck, and automatic channel numbers follow it. Rules also apply to channels that appear in later refreshes. A group you set on a single channel still wins. |
-| **Stream tests** | `ffprobe` checks each stream on a schedule and records status, width × height, fps, codecs and bitrate. Each source has a **max connections** limit so tests never exceed what your provider allows. |
+| **Stream tests** | `ffprobe` checks each stream on a schedule and records status, width × height, fps, codecs and bitrate. Each source has a **max connections** limit so tests never exceed what your provider allows. The Watch tab counts towards the same limit; streams of a source it uses completely are skipped until the next test. |
 | **Best stream** | For each channel, streams are ranked: your *Prefer* pick → working → fewest recent failures → highest resolution → highest fps → source priority. |
 | **Guide (EPG)** | Each provider's own guide is added automatically (Xtream `xmltv.php`, M3U `url-tvg`). Add more XMLTV links (`.xml` or `.xml.gz`), or pick free public guides from the **Public guides** list on the Guide tab: [Open-EPG](https://www.open-epg.com/) country guides and [EPGenius](https://epgenius.org/) community guides, ticked and added in one click. Each channel is matched to every guide that has it (by `tvg-id`, then name), best match first. The first guide is used in full and the others fill any times it leaves empty, so a provider guide with only one day ahead is topped up from a fuller guide. You can reorder, remove or add guides per channel. The output guide only contains your playlist's channels, trimmed to the days you choose. Building it for 1,000 channels from two week-long guides takes about 10 s and under 200 MB of memory. |
 | **Output** | `/playlist.m3u` with `tvg-id`, `tvg-name`, `tvg-chno`, `tvg-logo`, `group-title`, `tvg-type="live"`, and the guide link in the header. `/epg.xml.gz` (and `/epg.xml`). |
+| **Watch** | A player in the web UI with multiview: 1, 2, 4, 6 or 9 channels at once, one of them with sound. See [Watch in the browser](#watch-in-the-browser). |
 | **AI assistant** | Optional. In **Settings → AI assistant** pick Claude (Anthropic API key) or a local model on any OpenAI-compatible server (Ollama, LM Studio, or OpenAI itself). **Channels → AI suggestions → Ask AI** sends your enabled channels' names, groups, stream counts and health (never stream links or logins) and gets back channels to hide, merge, move to a group or rename, each with a reason. You can add an instruction such as "hide non-English channels". Nothing changes until you accept a suggestion; accepted ones are ordinary manual edits. **AI chat** (under the suggestions) takes plain requests like "hide everything in the Adult group" or "move all HBO channels to Movies": the AI finds the channels and hides, enables, moves or renames them right away, at most 500 channels per reply; merges it proposes go to AI suggestions. **Undo** reverts the last reply's changes. The API key is stored in the database and never shown again in the UI or API. |
 | **Manual fixes** | Rename, regroup, renumber, change logo, merge channels, split a stream out into its own channel, prefer a stream. Edits survive refreshes. |
 
@@ -34,6 +35,22 @@ Choose in **Settings → Playlist stream links**:
 If a provider needs a special User-Agent, set it on the source (used for refreshes and tests) and
 also in IPTV Deck's playlist User-Agent setting, since a redirect can't carry headers. Direct mode
 writes the headers into the playlist with `|User-Agent=...`.
+
+### Watch in the browser
+
+On the **Watch** tab, click a tile, then a channel. Clicking a tile also gives it the sound; dragging swaps tiles.
+The layout and channels are remembered, and nothing plays after opening the page until you press **Resume**.
+
+- **Connections.** Every channel you watch takes one of its source's **Max connections** (Sources tab, 1 by default),
+  so set that to what your provider allows before using multiview. When a source is full, the channel's streams from
+  other sources are used. The same channel in two tiles or on two devices counts once. Other players that go straight
+  to the provider (redirect and direct links) can't be counted here.
+- **Server load.** Most channels are H.264, which is passed on as it is and costs little CPU. HEVC and MPEG-2 have to be
+  converted, which can take a CPU core or more per channel. **Settings** has the picture height (720p by default) and
+  the number of conversions at once (2 by default). When a channel has both kinds, the player picks H.264.
+- **Delay.** The picture is roughly 5 to 15 seconds behind live. There is no pause or rewind.
+- Video passes through this server, in memory (about 10 to 30 MB per channel, plus ffmpeg itself).
+- iPhones need iOS 17.1 or later.
 
 ## Install on Proxmox (LXC)
 
@@ -124,6 +141,7 @@ Environment variables:
 | `DATA_DIR` | `./data` | SQLite database, guide cache, output files |
 | `ADMIN_PASSWORD` | *(none)* | If set, the web UI and API require HTTP basic auth (user `admin`); programs can use an API key instead. The playlist, guide and stream links use the access token instead. |
 | `FFPROBE` | `ffprobe` | Path to ffprobe |
+| `FFMPEG` | `ffmpeg` | Path to ffmpeg, used by the Watch tab |
 
 Everything else is in the **Settings** tab.
 
@@ -148,7 +166,8 @@ run the whole pipeline: refresh → merge → filter → ffprobe → EPG match �
 
 Layout: `app/parsers.py` (M3U/Xtream), `app/sources.py` (refresh), `app/normalize.py` + `app/merge.py`
 (channel matching), `app/probe.py` (ffprobe), `app/epg.py` (guides), `app/output.py` (playlist,
-stream ranking), `app/jobs.py` (background queue + schedule), `app/main.py` (API + player endpoints), `app/api_keys.py` (API keys), `app/schemas.py` (request
+stream ranking), `app/jobs.py` (background queue + schedule), `app/main.py` (API + player endpoints), `app/player.py` (Watch tab: ffmpeg per channel),
+`app/connections.py` (connections per source), `app/api_keys.py` (API keys), `app/schemas.py` (request
 and answer shapes), `app/openapi.py` (API description, docs pages), `app/static/` (web UI).
 
 A new endpoint needs a `doc(...)` in its decorator and a docstring; `tests/test_api_docs.py` fails without them,
