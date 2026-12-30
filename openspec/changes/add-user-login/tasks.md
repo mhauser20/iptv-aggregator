@@ -36,4 +36,4 @@
 
 - [x] 5.1 With login on, load the playlist, guide, a channel and the Plex tuner with their existing links and use a script with a key; verify that all work and that a script without a key gets 401
 - [x] 5.2 Update a copy of a database from the current version; verify that login is off and the web UI and API behave as before
-- [ ] 5.3 Run the full test suite and `openspec validate add-user-login --strict`; verify both pass
+- [x] 5.3 Run the full test suite and `openspec validate add-user-login --strict`; verify both pass
