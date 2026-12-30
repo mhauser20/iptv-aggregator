@@ -5,7 +5,19 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 // marks requests as the web UI's own, so the API access settings never lock it out
 const UI_TOKEN = $('meta[name="ui-token"]').content;
-const uiFetch = (path, opts = {}) => fetch(path, { ...opts, headers: { ...(opts.headers || {}), "X-UI-Token": UI_TOKEN } });
+// who is logged in; both blank while login is off, when everyone may do everything
+const ROLE = $('meta[name="user-role"]').content, USER = $('meta[name="user-name"]').content;
+const may = (role) => !ROLE || ROLE === "admin" || ROLE === role;
+
+async function uiFetch(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { ...(opts.headers || {}), "X-UI-Token": UI_TOKEN } });
+  // the login has ended (a 401 that asks for ADMIN_PASSWORD names a scheme): log in, then come back to this tab
+  if (r.status === 401 && !r.headers.get("WWW-Authenticate")) {
+    location.replace("/login" + location.hash);
+    return new Promise(() => {});  // the page is going away: nothing more to do or to complain about
+  }
+  return r;
+}
 async function api(path, opts = {}) {
   const o = { ...opts, headers: { ...(opts.headers || {}) } };
   if (o.body && !(o.body instanceof FormData)) {
@@ -20,6 +32,13 @@ async function api(path, opts = {}) {
     throw new Error(msg);
   }
   return r.json();
+}
+// like api(), but the caller shows the error
+async function quietApi(path, method = "GET", body) {
+  const r = await uiFetch(path, body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { method });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(d.detail || r.statusText), { status: r.status });
+  return d;
 }
 const post = (p, body = {}) => api(p, { method: "POST", body });
 const put = (p, body) => api(p, { method: "PUT", body });
@@ -39,6 +58,7 @@ const res = (h) => !h ? "" : h >= 2000 ? "4K" : h >= 1000 ? "1080p" : h >= 700 ?
 const loaders = {};
 $$("#tabs a").forEach((a) => a.addEventListener("click", () => showTab(a.dataset.tab)));
 function showTab(name) {
+  if (!$(`#tabs [data-tab="${CSS.escape(name)}"]`)) name = "dashboard";  // unknown, or not for this role
   $$("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${name}`));
   location.hash = name;
@@ -57,9 +77,11 @@ async function refreshStatus() {
     ["Dead streams", c.streams_dead], ["Merged channels", c.channels],
     ["In playlist", c.channels_enabled], ["With guide", c.channels_with_epg],
   ].map(([l, n]) => `<div class="card"><div class="n">${(n ?? 0).toLocaleString()}</div><div class="l">${l}</div></div>`).join("");
-  $("#url-playlist").value = st.urls.playlist;
-  $("#url-epg").value = st.urls.epg;
-  $("#joblog").textContent = [...st.job.log].reverse().join("\n");
+  if (may("editor")) {
+    $("#url-playlist").value = st.urls.playlist;
+    $("#url-epg").value = st.urls.epg;
+    $("#joblog").textContent = [...st.job.log].reverse().join("\n");
+  } else $("#app-version").textContent = `v${st.version}`;
   const p = st.probe;
   let txt = st.job.current ? `Working: ${st.job.current.replace("_", " ")}` : "Idle";
   if (p.running) txt += ` — tested ${p.done}/${p.total} (${p.ok} ok, ${p.dead} dead)`;
@@ -605,8 +627,10 @@ async function loadApiAccess() {
   $("#api-enabled").checked = !!s.api_enabled;
   $("#api-required").checked = !!s.api_key_required;
   $("#api-required").disabled = !s.api_enabled;
-  $("#api-open").hidden = s.admin_password_set;
-  $("#api-nokey").hidden = !(s.api_enabled && s.api_key_required && !keys.some(keyWorks));
+  $("#api-open").hidden = !!ROLE || s.admin_password_set;
+  $("#login-basic").hidden = !s.admin_password_set;
+  const needsKey = s.api_key_required || (ROLE && !s.admin_password_set);
+  $("#api-nokey").hidden = !(s.api_enabled && needsKey && !keys.some(keyWorks));
   $("#api-docs").hidden = !s.api_enabled;
   const day = (iso) => new Date(iso).toLocaleDateString();
   $("#keys-table").innerHTML = !keys.length ? `<tr><td class="muted">No keys yet.</td></tr>` :
@@ -655,7 +679,187 @@ $("#key-form").onsubmit = async (e) => {
 };
 $("#key-done").onclick = () => { $("#key-new").hidden = true; $("#key-value").value = ""; };
 const _settingsLoaderApi = loaders.settings;
-loaders.settings = async (quiet) => { await _settingsLoaderApi(quiet); if (!quiet) loadApiAccess(); };
+loaders.settings = async (quiet) => { await _settingsLoaderApi(quiet); if (!quiet && may("admin")) loadApiAccess(); };
+
+// ------------------------------------------------------------ users and login
+const ROLES = { viewer: "Viewer", editor: "Editor", admin: "Admin" };
+let login = {}, userRows = [];
+async function loadLogin() {
+  [login, userRows] = await Promise.all([api("/api/login-settings"), api("/api/users")]);
+  $("#login-http").hidden = location.protocol !== "http:";
+  $("#login-on").checked = login.enabled;
+  $("#login-on").disabled = !login.enabled && !login.admin_ready;
+  $("#login-no-admin").hidden = login.enabled || login.admin_ready;
+  $("#login-enable").hidden = true;
+  $("#login-days").elements.session_days.value = login.session_days;
+  $("#users-table").innerHTML = !userRows.length ? `<tr><td class="muted">No users yet.</td></tr>` :
+    `<tr><th>Name</th><th>Role</th><th>State</th><th>Linked account</th><th>Last login</th><th></th></tr>` +
+    userRows.map((u) => `<tr class="${u.enabled ? "" : "off"}">
+      <td>${esc(u.name)}${u.name === USER ? ` <span class="pill">you</span>` : ""}</td>
+      <td><select data-user="${u.id}" aria-label="Role of ${esc(u.name)}">${Object.entries(ROLES).map(([v, l]) => `<option value="${v}"${v === u.role ? " selected" : ""}>${l}</option>`).join("")}</select></td>
+      <td>${u.enabled ? "On" : "Off"}${u.has_password ? "" : `<div class="muted">no password</div>`}</td>
+      <td>${u.linked ? `<span class="pill ok">${esc(u.linked_name || "linked")}</span>` : `<span class="muted">none</span>`}</td>
+      <td>${ago(u.last_login_at)}</td>
+      <td><button class="small" data-act="toggle" data-id="${u.id}">${u.enabled ? "Switch off" : "Switch on"}</button>
+          <button class="small" data-act="rename" data-id="${u.id}">Rename</button>
+          <button class="small" data-act="password" data-id="${u.id}">Set password</button>
+          ${u.linked ? `<button class="small" data-act="unlink" data-id="${u.id}">Remove link</button>` : ""}
+          <button class="small danger" data-act="remove" data-id="${u.id}">Delete</button></td></tr>`).join("");
+}
+// save, then show what the server really has, also when saving failed
+const loginSave = (request) => request.catch(() => {}).then(loadLogin);
+$("#login-on").onchange = async (e) => {
+  if (e.target.checked) {
+    $("#login-enable").hidden = false;
+    $("#login-enable").elements.name.focus();
+  } else if (!login.enabled) $("#login-enable").hidden = true;
+  else if (confirm("Switch login off? Everyone who can reach this server can then open this web UI, unless ADMIN_PASSWORD is set.")) {
+    await put("/api/login-settings", { enabled: false });
+    location.reload();
+  } else e.target.checked = true;
+};
+$("#login-enable-cancel").onclick = () => { $("#login-enable").reset(); $("#login-enable").hidden = true; $("#login-on").checked = false; };
+$("#login-enable").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!confirm("Switch login on? Every other browser then sees the login page. Scripts and other programs that use the API without a key or ADMIN_PASSWORD stop working: create keys for them under API access.")) return;
+  const f = e.target.elements;
+  await post("/api/login-settings/enable", { name: f.name.value, password: f.password.value });
+  location.reload();  // now as this user
+};
+$("#login-days").onsubmit = (e) => { e.preventDefault(); loginSave(put("/api/login-settings", { session_days: Number(e.target.elements.session_days.value) })); };
+$("#user-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target.elements;
+  await post("/api/users", { name: f.name.value, password: f.password.value, role: f.role.value });
+  e.target.reset(); loadLogin();
+};
+$("#users-table").onchange = (e) => {
+  if (!e.target.dataset.user) return;
+  const own = userRows.find((u) => u.id == e.target.dataset.user)?.name === USER;
+  if (own && !confirm("Change your own role? You may not be able to undo that yourself.")) return loadLogin();
+  loginSave(put(`/api/users/${e.target.dataset.user}`, { role: e.target.value }).then(() => own && location.reload()));
+};
+$("#users-table").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const u = userRows.find((x) => x.id == b.dataset.id), path = `/api/users/${u.id}`;
+  if (b.dataset.act === "toggle" && (!u.enabled || confirm(`Switch ${u.name} off? They are logged out everywhere.`))) loginSave(put(path, { enabled: !u.enabled }));
+  if (b.dataset.act === "rename") {
+    const name = prompt("User name", u.name)?.trim();
+    if (name) loginSave(put(path, { name }).then(() => { if (u.name === USER) location.reload(); }));
+  }
+  if (b.dataset.act === "password") askPassword({
+    title: `New password for ${u.name}`, user: u.name, hint: "This logs the user out everywhere.",
+    save: (f) => quietApi(path, "PUT", { password: f.password }).then(loadLogin),
+  });
+  if (b.dataset.act === "unlink" && confirm(`Remove the linked account of ${u.name}?${u.has_password ? "" : " They have no password, so they can't log in until you set one."}`)) loginSave(del(`${path}/link`));
+  if (b.dataset.act === "remove" && confirm(`Delete the user ${u.name}? This can't be undone.`)) loginSave(del(path));
+};
+
+// the outside provider
+const providerFields = () => [...$("#provider-form").elements].filter((el) => el.name);
+function providerUi() {
+  const f = $("#provider-form").elements;
+  $$("#provider-form [data-kind]").forEach((el) => (el.hidden = el.dataset.kind !== f.provider_kind.value));
+  $("#provider-callback").value = `${(f.app_url.value.trim() || location.origin).replace(/\/+$/, "")}/auth/callback`;
+}
+function fillProvider() {
+  for (const el of providerFields()) if (el.type === "checkbox") el.checked = !!login[el.name]; else el.value = login[el.name] ?? "";
+  const f = $("#provider-form").elements;
+  if (!login.app_url) f.app_url.value = location.origin;
+  f.client_secret.placeholder = login.client_secret_set ? "saved (type to replace)" : "not set";
+  $("#provider-clear").hidden = !login.client_secret_set;
+  providerUi();
+}
+const readProvider = () => Object.fromEntries(providerFields().map((el) => [el.name, el.type === "checkbox" ? el.checked : el.value.trim()]));
+// links belong to a provider; the same rule as oauth.issuer() on the server
+const issuerOf = (d) => d.provider_kind === "oidc" ? d.provider_url.replace(/\/\.well-known\/openid-configuration$/, "").replace(/\/+$/, "") : d.authorize_url ? `${d.authorize_url}#${d.id_field}` : "";
+$("#provider-form").oninput = providerUi;
+$("#provider-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const d = readProvider(), n = login.links;
+  if (n && issuerOf(d) !== login.issuer && !confirm(`This is another provider for the app: ${n === 1 ? "1 linked account stops" : `${n} linked accounts stop`} working, and those users have to link again. Save anyway?`)) return;
+  login = await put("/api/login-settings", d);
+  fillProvider();
+  $("#provider-result").textContent = "Saved."; $("#provider-result").className = "muted";
+  loadLogin(); loadAccount();
+};
+$("#provider-test").onclick = async () => {
+  const out = $("#provider-result");
+  out.textContent = "Testing…"; out.className = "muted";
+  const r = await quietApi("/api/login-settings/test", "POST", readProvider()).catch((e) => ({ ok: false, error: e.message }));
+  out.textContent = r.ok ? "The provider answers. To check the client ID and secret, save, switch login on and link your account." : r.error;
+  out.className = r.ok ? "" : "err";
+};
+$("#provider-clear").onclick = async () => {
+  if (!confirm("Remove the saved client secret?")) return;
+  login = await put("/api/login-settings", { client_secret: "clear" }); fillProvider();
+};
+$("#api-goto-login").onclick = () => $("#login-panel").scrollIntoView();
+const _settingsLoaderLogin = loaders.settings;
+loaders.settings = async (quiet) => { await _settingsLoaderLogin(quiet); if (!quiet && may("admin")) loadLogin().then(fillProvider); };
+
+// ------------------------------------------------------------ account menu
+let pwSave = null;
+function askPassword({ title, user, hint, current, save }) {
+  const f = $("#pw-form");
+  f.reset(); f.elements.username.value = user; pwSave = save;
+  $("#pw-title").textContent = title; $("#pw-hint").textContent = hint;
+  $("#pw-current").hidden = !current; f.elements.current.required = !!current;
+  $("#pw-error").hidden = true;
+  $("#pw-dialog").showModal();
+  f.elements[current ? "current" : "password"].focus();
+}
+$("#pw-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target.elements, err = $("#pw-error");
+  const fail = (text) => { err.textContent = text; err.hidden = false; };
+  if (f.password.value !== f.again.value) return fail("The two new passwords differ.");
+  try { await pwSave({ current: f.current.value, password: f.password.value }); } catch (x) { return fail(x.message); }
+  e.target.reset(); $("#pw-dialog").close();
+};
+function notice(text) { $("#notice span").textContent = text; $("#notice").hidden = false; }
+$("#notice button").onclick = () => ($("#notice").hidden = true);
+
+let account = null;
+async function loadAccount() {
+  if (!ROLE) return;
+  account = await quietApi("/api/auth/me").catch(() => null);
+  if (!account) return;
+  $("#account-password").textContent = account.has_password ? "Change password" : "Set a password";
+  const b = $("#account-link");
+  b.hidden = !account.provider;
+  b.textContent = account.linked ? `Unlink ${account.provider}${account.linked_name ? ` (${account.linked_name})` : ""}` : `Link ${account.provider}`;
+}
+$("#account-password").onclick = () => {
+  $("#account").open = false;
+  askPassword({
+    title: account?.has_password === false ? "Set a password" : "Change your password", user: USER,
+    hint: "Your other devices have to log in again.", current: account?.has_password !== false,
+    save: async (f) => {
+      await quietApi("/api/auth/password", "PUT", { current_password: f.current || null, new_password: f.password });
+      notice("Your new password is saved."); loadAccount();
+    },
+  });
+};
+$("#account-link").onclick = async () => {
+  if (account.linked) {
+    if (!confirm(`Unlink ${account.provider}? You then log in with your password.`)) return;
+    await del("/api/auth/link"); return loadAccount();
+  }
+  const { url } = await post("/api/auth/link");
+  sessionStorage.setItem("tab", location.hash);  // where to come back to
+  location.assign(url);
+};
+$("#account-logout").onclick = async () => { await post("/api/auth/logout"); location.replace("/login"); };
+document.addEventListener("click", (e) => { if (!e.target.closest("#account")) $("#account").open = false; });
+$("#account").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("#account").open = false; $("#account summary").focus(); } });
+const LINK_RESULTS = {
+  linked: "Your account is linked. From now on you can log in with it.",
+  taken: "Nothing was linked: that account already belongs to another user here.",
+  provider: "Nothing was linked: the provider can't be reached right now.",
+  expired: "Nothing was linked: that took too long or was already used. Try again.",
+  failed: "Nothing was linked: signing in there was cancelled or failed.",
+};
 
 // ------------------------------------------------------------ Plex
 let plexPoll = null;
@@ -895,7 +1099,7 @@ const HOWTO = {
 };
 function renderUpdate(u) {
   const { local: l, check: c, progress: p } = u;
-  $("#upd-version").innerHTML = `Running version <b>${esc(l.version)}</b>` +
+  if (may("admin")) $("#upd-version").innerHTML = `Running version <b>${esc(l.version)}</b>` +
     (l.commit ? `, commit <code>${esc(short(l.commit))}</code> on <b>${esc(l.branch || "detached")}</b>` +
       (l.committed ? ` (${esc(ago(l.committed))})` : "") : "");
   const verText = `v${l.version}` + (l.commit ? ` · ${short(l.commit)}` : "");
@@ -904,6 +1108,7 @@ function renderUpdate(u) {
   $("#settings-version").innerHTML = `Version <b>${esc(l.version)}</b>` +
     (l.commit ? `, commit <code>${esc(short(l.commit))}</code> on <b>${esc(l.branch || "detached")}</b>` +
       (l.committed ? `, from ${esc(new Date(l.committed).toLocaleString())}` : "") : "");
+  if (!may("admin")) return false;
   const offBranch = l.commit && l.branch !== l.update_branch && l.mode !== "docker";
   $("#upd-branch").hidden = !offBranch;
   $("#upd-branch").textContent = offBranch
@@ -978,6 +1183,18 @@ const _settingsLoader = loaders.settings;
 loaders.settings = async (quiet) => { await _settingsLoader(quiet); if (!quiet) loadUpdate().catch(() => {}); };
 
 // ------------------------------------------------------------ boot
-showTab(location.hash.slice(1) || "dashboard");
+// what this role can't use goes away; the server refuses it anyway
+$$("[data-role]").forEach((el) => { if (!may(el.dataset.role)) el.remove(); });
+if (ROLE) {
+  $("#account").hidden = false;
+  $("#account-name").textContent = USER;
+  $("#account-role").textContent = ROLES[ROLE];
+  loadAccount();
+}
+const linkResult = new URLSearchParams(location.search).get("account");
+if (linkResult) { notice(LINK_RESULTS[linkResult] || LINK_RESULTS.failed); history.replaceState(null, "", "/" + location.hash); }
+// the tab from before the login, when the browser came back from the provider without it
+const cameBackTo = sessionStorage.getItem("tab"); sessionStorage.removeItem("tab");
+showTab((location.hash || cameBackTo || "").slice(1) || "dashboard");
 refreshStatus();
-if (location.hash.slice(1) !== "settings") loadUpdate().catch(() => {});
+if (may("editor") && location.hash.slice(1) !== "settings") loadUpdate().catch(() => {});

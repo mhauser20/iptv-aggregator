@@ -1,4 +1,5 @@
 """Web player: real ffmpeg against live streams made on the fly, provider connection limits, failover."""
+import select
 import subprocess
 import threading
 import time
@@ -32,7 +33,7 @@ class Provider:
     """Sends a clip at about four times live speed, as often as asked, and counts connections."""
 
     def __init__(self, clips):
-        self.open, self.most, self.requests, self.lock = 0, 0, [], threading.Lock()
+        self.connections, self.most, self.requests, self.lock = set(), 0, [], threading.Lock()
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -48,7 +49,7 @@ class Provider:
                     self.end_headers()
                     return
                 with outer.lock:
-                    outer.open += 1
+                    outer.connections.add(self.connection)
                     outer.most = max(outer.most, outer.open)
                 try:
                     self.send_response(200)
@@ -64,12 +65,18 @@ class Provider:
                     pass
                 finally:
                     with outer.lock:
-                        outer.open -= 1
+                        outer.connections.discard(self.connection)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    @property
+    def open(self) -> int:
+        """Players send nothing after their request, so a connection with something to read was closed by the player.
+        The thread sending to it may only find out a moment later."""
+        return sum(not select.select([c], [], [], 0)[0] for c in list(self.connections))
 
 
 @pytest.fixture

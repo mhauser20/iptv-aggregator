@@ -151,3 +151,25 @@ body.watching main { max-width: none; }
   .watch .stage { order: -1; } .watch aside { height: 60vh; }
 }
 @media (hover: none) { .tile.playing .bar { opacity: 1; } }
+/* login page, account menu, users */
+body.login main { max-width: 340px; margin: 12vh auto 0; padding: 24px; }
+body.login h1 { margin-bottom: 16px; }
+#login-form { display: grid; gap: 12px; }
+#login-form label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+#login-message { font-size: 13px; }
+#provider { display: grid; gap: 10px; margin-top: 12px; text-align: center; }
+#provider[hidden], #account[hidden] { display: none; }
+.form[hidden], .form [hidden], #pw-form [hidden], #notice[hidden] { display: none !important; }
+#account summary { cursor: pointer; padding: 6px 10px; border-radius: 6px; }
+#account summary:hover, #account[open] summary { background: #222734; }
+/* placed by the header, so it stays in view when the header wraps */
+#account .menu { position: absolute; right: 20px; top: calc(100% + 6px); min-width: 200px; display: grid; gap: 6px; padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+#account .menu [hidden] { display: none; }
+#account .menu button { text-align: left; white-space: nowrap; }
+#notice { margin: 12px 20px 0; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--panel); }
+#pw-dialog { width: min(420px, 95vw); }
+#pw-form { display: grid; gap: 12px; }
+#pw-form label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+#pw-form p { margin: 0; }
+a.button { display: block; background: #252b38; color: var(--text); border: 1px solid #333a4a; border-radius: 6px; padding: 6px 12px; text-decoration: none; }
+a.button:hover { border-color: var(--accent); }

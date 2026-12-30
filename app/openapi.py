@@ -11,9 +11,9 @@ from . import schemas
 
 GUIDE_URL = "https://github.com/mhauser20/iptv-aggregator/blob/main/docs/api.md"
 
-STATUS, SOURCES, CATEGORIES, CHANNELS, STREAMS, GUIDE, PLAYER, SETTINGS, KEYS, PLEX, AI, UPDATES, OUTPUTS = (
+STATUS, SOURCES, CATEGORIES, CHANNELS, STREAMS, GUIDE, PLAYER, SETTINGS, KEYS, LOGIN, PLEX, AI, UPDATES, OUTPUTS = (
     "Status and jobs", "Sources", "Categories", "Channels", "Streams", "Guide", "Web player", "Settings",
-    "API keys", "Plex", "AI assistant", "Updates", "Player outputs")
+    "API keys", "Users and login", "Plex", "AI assistant", "Updates", "Player outputs")
 
 TAGS = [
     {"name": STATUS, "description": "What the app is doing, and starting work by hand."},
@@ -26,6 +26,8 @@ TAGS = [
     {"name": PLAYER, "description": "Watching channels in the web UI, several at once."},
     {"name": SETTINGS, "description": "Every option in the Settings tab."},
     {"name": KEYS, "description": "Keys for programs that use this API. Requests made with a key can't use these."},
+    {"name": LOGIN, "description": "Users, the login page and the outside provider. `/api/auth/...` only works from the "
+                                   "web UI, and requests made with a key can't use any of these."},
     {"name": PLEX, "description": "Live TV in Plex: connect a server and see how the automatic sync is doing."},
     {"name": AI, "description": "Suggestions and chat. Works only when an AI provider is chosen in the settings."},
     {"name": UPDATES, "description": "Running version and in-app updates."},
@@ -38,10 +40,13 @@ New here? The [API guide]({GUIDE_URL}) has copy-paste examples.
 
 **This page is live.** Requests you send with *Try it out* act on this install, including deletes.
 
-**Login.** `/api/...` needs HTTP basic login (user `admin`) when `ADMIN_PASSWORD` is set, or
+**Login.** While login is off (Settings, Users and login), `/api/...` needs HTTP basic login (user `admin`) when `ADMIN_PASSWORD` is set, or
 an API key in the `X-API-Key` header (`Authorization: Bearer <key>` works too). Keys are made in Settings, where
 you can also require one or switch the API off. A read-only key can only send `GET` requests. The player outputs
 need `?token=...` instead when an access token is set.
+
+While login is on, programs always need an API key or, unless a key is required, `ADMIN_PASSWORD`. A user's own name
+and password only work on the login page, so *Try it out* needs a key too. `/api/auth/...` only works from the web UI.
 
 **Background jobs.** Refreshes, tests and playlist rebuilds run after the answer is sent.
 Follow them with `GET /api/status`: work is done when `job.pending` is empty.
@@ -52,18 +57,27 @@ Follow them with `GET /api/status`: work is done when `job.pending` is empty.
 Updates and deletes of an id that does not exist answer normally and change nothing, unless a 404 is listed.
 """
 
-KEY_PATH = "/api/keys"  # never open to requests made with a key
+# never open to requests made with a key
+NO_KEY_PATHS = {"/api/keys": "API keys", "/api/users": "Users", "/api/login-settings": "The login settings",
+                "/api/auth": "Logins"}
+
+
+def no_key(path: str) -> str | None:
+    """What a path manages, if keys may not touch it."""
+    return next((what for p, what in NO_KEY_PATHS.items() if path == p or path.startswith(p + "/")), None)
+
 
 ERRORS = {
     400: "The request can't be used; `detail` says why",
     404: "Not found",
     409: "Not possible right now; `detail` says why",
+    429: "Too many failed logins; `detail` says how long to wait",
     422: "A path or query value is not valid",
     502: "None of the channel's streams could be opened",
 }
 
 
-def _error(status: int, text: str | None = None) -> dict:
+def error(status: int, text: str | None = None) -> dict:
     return {"description": text or ERRORS[status],
             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
 
@@ -72,7 +86,7 @@ def doc(tag: str, summary: str, answer: Any = None, errors: tuple[int, ...] = ()
     """Route arguments that document an operation. `answer` is the JSON shape of a 200 answer;
     it is published, not enforced, so answers are sent exactly as the handler made them."""
     responses: dict = {200: {"model": answer, "description": "Done"}} if answer is not None else {}
-    responses |= {s: _error(s) for s in errors}
+    responses |= {s: error(s) for s in errors}
     responses |= kw.pop("responses", {})
     return {"tags": [tag], "summary": summary, "responses": responses, **kw}
 
@@ -93,7 +107,7 @@ def _finish(schema: dict, output_paths: tuple[str, ...]) -> dict:
     parts["securitySchemes"] = {
         "basic": {"type": "http", "scheme": "basic",
                   "description": "User `admin` and your `ADMIN_PASSWORD`. Only needed when that is set. Not enough "
-                                 "when an API key is required."},
+                                 "when an API key is required. The password of a user doesn't work here."},
         "key": {"type": "apiKey", "in": "header", "name": "X-API-Key",
                 "description": "A key from Settings, API access. Also accepted as `Authorization: Bearer`."},
         "token": {"type": "apiKey", "in": "query", "name": "token",
@@ -106,21 +120,27 @@ def _finish(schema: dict, output_paths: tuple[str, ...]) -> dict:
             answers = op["responses"]
             answers.pop("422", None)
             if any(p["schema"].get("type") != "string" for p in op.get("parameters", [])):
-                answers["422"] = _error(422)
+                answers["422"] = error(422)
             if "requestBody" in op:
-                answers.setdefault("400", _error(400))
-            if path == "/healthz":
+                answers.setdefault("400", error(400))
+            if path in ("/healthz", "/api/auth/login"):
                 op["security"] = []
+                if path != "/healthz":
+                    answers["401"] = error(401, "Wrong user name or password")
+                op["responses"] = dict(sorted(answers.items()))
                 continue
             output = path.startswith(output_paths)
             op["security"] = [{}, {"token": []}] if output else [{}, {"basic": []}]
-            if not output and not path.startswith(KEY_PATH):
+            if path.startswith("/api/auth/"):
+                op["security"] = [{}]  # the web UI's own login
+            elif not output and not no_key(path):
                 op["security"].append({"key": []})
             answers["401"] = ({"description": "Bad or missing token",
                                "content": {"text/plain": {"schema": {"type": "string"}}}} if output else
-                              _error(401, "Wrong or missing password or API key"))
+                              error(401, "Wrong or missing password or API key"))
             if not output:
-                answers["403"] = _error(403, "The API is switched off, or an API key is not allowed to do this")
+                answers["403"] = error(403, "The API is switched off, or your API key or role is not allowed to "
+                                             "do this")
             op["responses"] = dict(sorted(answers.items()))
     return schema
 

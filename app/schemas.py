@@ -275,6 +275,73 @@ class ApiKeyCreate(In):
         "Days until the key stops working. Leave out for a key that never expires.", 90)
 
 
+class LoginIn(In):
+    model_config = _example({"name": "anna", "password": "example-password"})
+    name: Annotated[str, Field(max_length=200)] = f("User name. Upper and lower case are the same.", "anna")
+    password: str = f("The user's password.", "example-password")
+
+
+class PasswordChange(In):
+    model_config = _example({"current_password": "example-password", "new_password": "another-password"})
+    current_password: str | None = opt("The password until now. Not needed when the user has none yet.",
+                                       "example-password")
+    new_password: str = f("The new one, 8 to 200 characters.", "another-password")
+
+
+Role = Literal["admin", "editor", "viewer"]
+_ROLE = "`admin` for everything, `editor` for everything except users, login, API access and updates, `viewer` for " \
+        "the Dashboard and Watch tabs."
+
+
+class UserCreate(In):
+    model_config = _example({"name": "anna", "password": "example-password", "role": "viewer"})
+    name: str = f("User name: 1 to 64 letters (a to z), digits or . _ - @", "anna")
+    password: str = f("8 to 200 characters.", "example-password")
+    role: Role = f(_ROLE)
+
+
+class UserUpdate(In):
+    model_config = _example({"role": "editor"})
+    name: str | None = opt("New user name.", "anna")
+    password: str | None = opt("New password, 8 to 200 characters. Ends all of the user's logins. Blank keeps the "
+                               "old one.", "example-password")
+    role: Role | None = opt(_ROLE)
+    enabled: OptFlag = opt("false refuses the user and ends all of their logins.", True)
+
+
+class LoginSettingsFields(BaseModel):
+    """Options shared by the request and the answer."""
+    session_days: Annotated[Annotated[int, Field(ge=1, le=365)] | None, BeforeValidator(_blank_to_none)] = opt(
+        "Days without use after which a login ends, 1 to 365.", 30)
+    app_url: str | None = opt("This app's address as browsers reach it. The provider sends them back there.",
+                              "http://192.168.1.50:8080")
+    provider_enabled: OptFlag = opt("Show the provider's button on the login page.", True)
+    provider_kind: Literal["oidc", "oauth"] | None = opt("`oidc` for OpenID Connect, such as PocketID. `oauth` for "
+                                                         "plain OAuth 2.0, such as GitHub.")
+    provider_name: Annotated[str, Field(max_length=60)] | None = opt("Name on the button.", "PocketID")
+    provider_url: str | None = opt("`oidc`: the provider's address. The others are found from there.",
+                                   "https://id.example.com")
+    authorize_url: str | None = opt("`oauth`: where users sign in.", "https://github.com/login/oauth/authorize")
+    token_url: str | None = opt("`oauth`: where the app exchanges the code.",
+                                "https://github.com/login/oauth/access_token")
+    userinfo_url: str | None = opt("`oauth`: where the app reads who signed in.", "https://api.github.com/user")
+    scope: str | None = opt("`oauth`: rights to ask for. May be blank.", "read:user")
+    id_field: str | None = opt("`oauth`: field with the user's permanent id.", "id")
+    name_field: str | None = opt("`oauth`: field with the user name.", "login")
+    client_id: str | None = opt("Client ID from the provider.", "example-client")
+    client_secret: str | None = opt("Write-only: always blank in answers. Blank keeps the saved one, `clear` removes "
+                                    "it.", "")
+    auto_create: OptFlag = opt("Create a user when an account that is not linked signs in, instead of refusing it.",
+                               False)
+    auto_role: Literal["viewer", "editor"] | None = opt("Role of users created that way.")
+
+
+class LoginSettingsUpdate(LoginSettingsFields, In):
+    model_config = _example({"session_days": 30})
+    enabled: OptFlag = opt("Only false: switches login off. To switch it on, use `POST /api/login-settings/enable`.",
+                           False)
+
+
 class PlexConnect(In):
     model_config = _example({"server_id": "abc123", "app_url": "http://192.168.1.50:8080"})
     app_url: str = f("Address of this app as the Plex server reaches it.", "http://192.168.1.50:8080")
@@ -636,7 +703,7 @@ class EpgChannel(BaseModel):
 class Settings(SettingsFields):
     ai_api_key_set: bool = f("Whether an AI key is saved.", False)
     plex_token_set: bool = f("Whether a Plex token is saved.", False)
-    admin_password_set: bool = f("Whether the web UI needs a password (`ADMIN_PASSWORD`).", True)
+    admin_password_set: bool = f("Whether `ADMIN_PASSWORD` is set.", True)
 
 
 class ApiKey(BaseModel):
@@ -654,6 +721,45 @@ class ApiKey(BaseModel):
 
 class ApiKeyCreated(ApiKey):
     key: str = f("The full key. It is never shown again.", "iptv_example-key")
+
+
+class Me(BaseModel):
+    name: str = f("Your user name.", "anna")
+    role: Role = f(_ROLE)
+    has_password: bool = f("Whether you can log in with a password.", True)
+    provider: str | None = f("Name of the outside provider, or null when none is switched on.", "PocketID")
+    linked: bool = f("Whether your account at that provider is linked.", True)
+    linked_name: str | None = f("Your name there, or null.", "anna")
+
+
+class LinkStart(BaseModel):
+    url: str = f("Open this in the browser to sign in at the provider.", "https://id.example.com/authorize?state=abc")
+
+
+class User(BaseModel):
+    id: int = f("User id.", 1)
+    name: str = f("User name.", "anna")
+    role: Role = f(_ROLE)
+    enabled: Flag = f("Whether the user is switched on.", 1)
+    has_password: bool = f("Whether the user can log in with a password.", True)
+    linked: bool = f("Whether an account at the current outside provider is linked.", False)
+    linked_name: str | None = f("The name of that account, or null.")
+    created_at: str = f("When the user was created (UTC).", "2026-12-30T13:00:00+00:00")
+    last_login_at: str | None = f("Last login, or null for never.", "2026-12-30T14:00:00+00:00")
+
+
+class LoginSettings(LoginSettingsFields):
+    enabled: bool = f("Whether the web UI needs a login.", True)
+    client_secret_set: bool = f("Whether a client secret is saved.", True)
+    admin_ready: bool = f("Whether an admin exists who can log in with a password. Needed to switch login on.", True)
+    links: int = f("Users linked with the provider as it is set up now.", 2)
+    issuer: str = f("What links belong to. When a change to the provider changes this, existing links stop working.",
+                    "https://id.example.com")
+
+
+class ProviderTest(BaseModel):
+    ok: bool = f("Whether the provider answered as needed.", True)
+    error: str | None = f("What is wrong, or null.")
 
 
 class PlexStatus(BaseModel):

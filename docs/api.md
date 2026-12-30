@@ -23,7 +23,16 @@ HOST=http://192.168.1.50:8080
 curl -s -u "admin:$ADMIN_PASSWORD" $HOST/api/status
 ```
 
-Without a password the API is open to everyone who can reach the server, unless you require a key (see
+**While login is on** (Settings → Users and login), programs always need an [API key](#api-keys) or, unless a key is
+required, `ADMIN_PASSWORD` as above. A user's own name and password only work on the login page, and nobody's role
+applies to programs: a key can do what its access allows. `/api/auth/...` only works from the web UI.
+
+```bash
+curl -s $HOST/api/status                         # login on, no key: 401
+curl -s -H "X-API-Key: $KEY" $HOST/api/status    # works
+```
+
+Without a password, and with login off, the API is open to everyone who can reach the server, unless you require a key (see
 [API keys](#api-keys)). The examples below leave out the login; add `-u` or a key header where you need it.
 Basic login sends the password unencrypted over `http://`, so keep the app on your own network or put it
 behind an HTTPS proxy.
@@ -59,7 +68,7 @@ curl -s -H "X-API-Key: $KEY" $HOST/api/status
 
 - **Read only** keys can send `GET` requests. They can still see stream links, which may contain your provider
   login, and the playlist access token. **Full access** keys can do everything except what follows.
-- No key can manage keys or change the two switches below.
+- No key can manage keys, users or the login settings, or change the two switches below.
 - A key that is unknown, switched off or expired is refused, even when the API is open.
 - The list shows when a key was last used and from which address. Behind a reverse proxy that is usually the
   proxy's address.
@@ -71,8 +80,27 @@ The same panel has two switches:
 | Allow programs to use the API | `api_enabled` | Off: programs get 403, and `/docs`, `/redoc` and `/openapi.json` are closed. |
 | Require an API key | `api_key_required` | On: programs need a key; the admin password alone gets 401. |
 
-Neither affects the web UI, or the player's playlist, guide and stream links. **They don't replace the admin
-password:** without `ADMIN_PASSWORD`, anyone who can reach the server can open the web UI and do everything there.
+Neither affects the web UI, or the player's playlist, guide and stream links. **They don't protect the web UI:** with
+login off and without `ADMIN_PASSWORD`, anyone who can reach the server can open it and do everything there.
+
+## Users
+
+Users and the login settings can be managed with `ADMIN_PASSWORD`, but not with a key. To add a viewer:
+
+```bash
+curl -s -u "admin:$ADMIN_PASSWORD" -X POST $HOST/api/users -H 'Content-Type: application/json' \
+  -d '{"name": "anna", "password": "example-password", "role": "viewer"}'
+```
+
+Switching login on needs the name and password of an admin, as proof that somebody can log in
+(`POST /api/login-settings/enable`). Switching it off:
+
+```bash
+curl -s -u "admin:$ADMIN_PASSWORD" -X PUT $HOST/api/login-settings -H 'Content-Type: application/json' \
+  -d '{"enabled": false}' | jq .enabled
+```
+
+If nobody can log in any more, use the [commands on the server](../README.md#locked-out).
 
 ## Watching a channel
 
@@ -116,11 +144,12 @@ valid, `errors` lists each problem:
 |---|---|
 | 400 | The request body can't be used |
 | 401 | Wrong or missing password, API key or token |
-| 403 | The API is switched off, or your key is not allowed to do this |
+| 403 | The API is switched off, or your key or role is not allowed to do this |
 | 404 | No such channel, stream, job or catalog |
 | 409 | Not possible right now, for example an update is already running |
 | 422 | A value in the address is not valid |
-| 502 | None of the channel's streams could be opened (`/proxy/...` only) |
+| 429 | Too many failed logins; `Retry-After` has the seconds to wait |
+| 502 | None of the channel's streams could be opened (`/proxy/...`), or the outside login provider doesn't answer |
 
 Changing or deleting an id that does not exist usually answers normally and changes nothing; an operation
 that answers 404 instead says so in the docs.

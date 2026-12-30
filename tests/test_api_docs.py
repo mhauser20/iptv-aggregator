@@ -16,6 +16,7 @@ from starlette.routing import Match
 
 from app import config, db, jobs, plex, public_epg, schemas as S
 from app.main import app
+from tests.fake_oauth import FakeProvider
 from tests.fake_plex import FakePlex
 from tests.test_ai_chat import clean, llm  # noqa: F401 (fixtures)
 from tests.test_public_epg import site  # noqa: F401
@@ -63,7 +64,7 @@ def test_everything_is_described():
     listed = {(m.upper(), p) for m, p, _ in OPS}
     served = {(m, r.path) for r in app.routes if isinstance(r, APIRoute) for m in r.methods
               if not r.path.startswith("/plex/")}  # the emulated tuner: a device Plex talks to, not our API
-    assert served - listed == {("GET", "/"), ("GET", "/docs"), ("GET", "/redoc")}
+    assert served - listed == {("GET", p) for p in ("/", "/docs", "/redoc", "/login", "/auth/start", "/auth/callback")}
     ids = [op["operationId"] for *_, op in OPS]
     assert len(ids) == len(set(ids)) and all(re.fullmatch(r"[a-z0-9_]+", i) for i in ids)
     assert {op["tags"][0] for *_, op in OPS} == {t["name"] for t in SPEC["tags"]}
@@ -98,7 +99,10 @@ def test_login_is_described():
     sec = {(m, p): op["security"] for m, p, op in OPS}
     assert sec["get", "/healthz"] == []
     assert sec["get", "/api/sources"] == [{}, {"basic": []}, {"key": []}]
-    assert sec["get", "/api/keys"] == [{}, {"basic": []}]
+    assert sec["get", "/api/keys"] == sec["get", "/api/users"] == [{}, {"basic": []}]
+    assert sec["post", "/api/auth/login"] == [] and sec["get", "/api/auth/me"] == [{}]
+    assert "programs always need an API key or, unless a key is required, `ADMIN_PASSWORD`" in \
+        SPEC["info"]["description"].replace("\n", " ")
     assert sec["get", "/play/{name}"] == sec["get", "/epg.xml.gz"] == [{}, {"token": []}]
     play = SPEC["paths"]["/play/{name}"]["get"]["responses"]
     assert set(play) == {"302", "401", "404"}
@@ -285,6 +289,36 @@ def test_real_answers_match(server, llm, clean, site, install, fake_github, monk
         ok(c.put(f"/api/keys/{k['id']}", json={"enabled": False}))
         ok(c.delete(f"/api/keys/{k['id']}"))
         assert c.delete(f"/api/keys/{k['id']}").status_code == 404
+
+        # users and login
+        who = {"name": "anna", "password": "password-1"}
+        assert c.get("/api/auth/me").status_code == 409
+        uid = ok(c.post("/api/users", json={**who, "role": "admin"}))["id"]
+        bob = ok(c.post("/api/users", json={"name": "bob", "password": "password-1", "role": "viewer"}))["id"]
+        ok(c.put(f"/api/users/{bob}", json={"role": "editor", "name": "bob", "password": "", "enabled": True}))
+        ok(c.post("/api/login-settings/enable", json=who))
+        c.headers["X-UI-Token"] = re.search(r'ui-token" content="([^"]+)"', TestClient.request(c, "GET", "/").text)[1]
+        ok(c.delete(f"/api/users/{bob}"))
+        assert c.delete(f"/api/users/{bob}").status_code == 404
+        ok(c.get("/api/login-settings"))
+        provider = FakeProvider()
+        ok(c.post("/api/login-settings/test", json=provider.oidc()))
+        assert ok(c.post("/api/login-settings/test", json=provider.oidc(provider_url="http://127.0.0.1:1")))["error"]
+        ok(c.put("/api/login-settings", json={"session_days": 30, "app_url": "http://testserver", **provider.oidc()}))
+        ok(c.post("/api/login-settings/test"))
+        ok(c.get("/api/auth/me"))
+        url = ok(c.post("/api/auth/link"))["url"]
+        TestClient.request(c, "GET", provider.answer(url))
+        assert ok(c.get("/api/users"))[0]["linked_name"] == ok(c.get("/api/auth/me"))["linked_name"] == "anna"
+        ok(c.delete("/api/auth/link"))
+        ok(c.delete(f"/api/users/{uid}/link"))
+        ok(c.put("/api/auth/password", json={"current_password": "password-1", "new_password": "password-2"}))
+        ok(c.post("/api/auth/logout"))
+        assert c.get("/api/status").status_code == 401
+        assert c.post("/api/auth/login", json=who).status_code == 401
+        ok(c.post("/api/auth/login", json={**who, "password": "password-2"}))
+        ok(c.put("/api/login-settings", json={"enabled": False}))
+        provider.server.shutdown()
 
         # Plex
         fake = FakePlex()

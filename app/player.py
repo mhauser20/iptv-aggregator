@@ -431,18 +431,25 @@ def _sweep() -> None:
 DEFAULT_VIEW = {"layout": 1, "channels": [], "sound": 0, "volume": 1.0}
 
 
-def view() -> dict:
-    saved = db.setting("_player_view") or {}
+def _view_key(user_id: int | None) -> str:
+    return "_player_view" if user_id is None else f"_player_view:{user_id}"
+
+
+def view(user_id: int | None = None, only_enabled: bool = False) -> dict:
+    """While login is on each user has their own. It starts as the one that was shared before."""
+    saved = db.setting(_view_key(user_id)) or db.setting("_player_view") or {}
     out = {**DEFAULT_VIEW, **saved}
     ids = [c for c in out["channels"] if c]
     names = {r["id"]: r["name"] for r in db.q(
-        f"SELECT id, name FROM channels WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
+        f"SELECT id, name FROM channels WHERE id IN ({','.join('?' * len(ids))}) AND enabled>=?",
+        [*ids, int(only_enabled)])} if ids else {}
     # a channel that was merged away or deleted leaves its tile empty
     out["channels"] = [{"id": c, "name": names[c]} if c in names else None for c in out["channels"]]
     return out
 
 
-def save_view(layout: int, channels: list[int | None], sound: int, volume: float) -> None:
+def save_view(layout: int, channels: list[int | None], sound: int, volume: float,
+              user_id: int | None = None) -> None:
     value = {"layout": layout, "channels": [c or None for c in channels][:layout],
              "sound": sound if 0 <= sound < layout else 0, "volume": min(1.0, max(0.0, volume))}
-    db.save_internal("_player_view", value)
+    db.save_internal(_view_key(user_id), value)

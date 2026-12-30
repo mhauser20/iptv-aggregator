@@ -188,6 +188,36 @@ CREATE TABLE IF NOT EXISTS api_keys (
     last_used_ip TEXT
 );
 
+-- people who use the web UI; see users.py. AUTOINCREMENT: a deleted user's id is never given out again
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT,  -- NULL: can only sign in through the outside provider
+    role TEXT NOT NULL CHECK (role IN ('admin', 'editor', 'viewer')),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT
+);
+
+-- accounts at an outside provider that are linked to a user
+CREATE TABLE IF NOT EXISTS identities (
+    issuer TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (issuer, subject),
+    UNIQUE (user_id, issuer)
+);
+
+-- open logins; the cookie's token itself is never stored
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL
+);
+
 -- channel numbers in Plex; kept while a channel is hidden, so mappings and recordings stay right
 CREATE TABLE IF NOT EXISTS plex_channels (
     channel_id INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
