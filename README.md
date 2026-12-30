@@ -72,6 +72,84 @@ Open **Settings → Plex Live TV**, check the address your Plex server uses to r
 - Give this app a fixed IP address. If it does change, correct it in the panel.
 - The tuner address contains a secret, because Plex can't send a password. Don't share it.
 
+## Users and login
+
+Out of the box everyone who can reach the server can open the web UI. To change that, open
+**Settings → Users and login**, add yourself with the role **Admin**, tick **Require a login for this web UI** and
+enter that name and password. Your browser stays logged in; all others see the login page.
+
+| Role | Can do |
+|---|---|
+| Admin | Everything |
+| Editor | Everything except users, login, API access and updates. Editors can read your provider logins and the access token, so choose people you trust with those. |
+| Viewer | Only the Dashboard and the Watch tab, without links, with the channels that are switched on |
+
+- **Your player is not affected.** The playlist, guide and stream links and Plex go on as before; protect the links
+  with an **Access token** if you want.
+- **Scripts need a key.** While login is on, programs that use the API need an API key
+  (**Settings → API access**) or `ADMIN_PASSWORD`. See the [API guide](docs/api.md#login).
+- **Use HTTPS if others share your network.** Over plain `http://` passwords can be read on the way. A reverse proxy
+  such as Caddy or Nginx Proxy Manager adds HTTPS; let it send `X-Forwarded-Proto`, as most do by themselves.
+- After 5 wrong passwords in a row, a name has to wait a minute or longer before trying again from that address.
+- **Going back to a version from before this feature** ignores the login: the web UI is open again, unless
+  `ADMIN_PASSWORD` is set.
+
+### Locked out
+
+These commands on the server need no login and work while the app is running. In the Proxmox LXC, as root:
+
+```bash
+cd /opt/iptv-aggregator && runuser -u iptvagg -- env DATA_DIR=/var/lib/iptv-aggregator .venv/bin/python -m app.users list
+cd /opt/iptv-aggregator && runuser -u iptvagg -- env DATA_DIR=/var/lib/iptv-aggregator .venv/bin/python -m app.users set-password anna
+cd /opt/iptv-aggregator && runuser -u iptvagg -- env DATA_DIR=/var/lib/iptv-aggregator .venv/bin/python -m app.users login-off
+```
+
+With Docker, in the folder with `docker-compose.yml`:
+
+```bash
+docker compose exec iptv-aggregator python -m app.users list
+docker compose exec iptv-aggregator python -m app.users set-password anna
+docker compose exec iptv-aggregator python -m app.users login-off
+```
+
+`list` shows the users, `set-password` asks for a new password for one (and switches that user on), and `login-off`
+opens the web UI without a login again.
+
+### Log in with PocketID, GitHub or another provider
+
+Users can link an account at one outside provider and then log in with it. Passwords keep working, also when the
+provider is down. Do the setup in **Settings → Users and login → Log in with another account**.
+
+**PocketID** (and other OpenID Connect providers, such as Authentik, Keycloak or Google):
+
+1. In this app, choose the kind **OpenID Connect**, check **This app's address** and copy the **Callback** address.
+2. In PocketID (the names are those of version 3.5), open **Administration → Clients → Add client**. Enter a name, keep
+   the type **Confidential**, paste the address as **Callback URL** and press **Create client**. The next page shows the
+   client ID and, only this once, the client secret.
+3. PocketID lets nobody use a new client until you choose who may: on the same page, under **Access**, pick
+   **All users** or allow some groups. Without this it says "You're not allowed to access this service".
+4. Back in this app, enter a name for the button, PocketID's address (such as `https://id.example.com`), the client ID
+   and the client secret. Press **Test**, tick **Show the provider's button on the login page** and press **Save**.
+5. Open the menu under your name, choose **Link PocketID** and sign in there (while login is off there is no such menu,
+   so switch it on first). From then on the button on the login page logs you in. Every user does this step once.
+
+**GitHub** has no OpenID Connect for logins, so choose the kind **Plain OAuth 2.0**. On GitHub, under
+**Settings → Developer settings → OAuth Apps → New OAuth App**, use the callback address as
+**Authorization callback URL**, then generate a client secret. Enter here:
+
+| Field | Value |
+|---|---|
+| Authorize address | `https://github.com/login/oauth/authorize` |
+| Token address | `https://github.com/login/oauth/access_token` |
+| User info address | `https://api.github.com/user` |
+| Field with the permanent user id | `id` |
+| Field with the user name | `login` |
+| Scope | `read:user` |
+
+An account that isn't linked is refused. With **Create a user for accounts that aren't linked**, it gets a new user as
+viewer or editor instead; with a public provider such as GitHub that means *anyone* with an account there. Links belong to
+the provider they were made with: after changing to another one, users have to link again.
+
 ## Install on Proxmox (LXC)
 
 **Option A, one command on the Proxmox host.** Creates an unprivileged Debian 12 container
@@ -159,7 +237,7 @@ Environment variables:
 | Variable | Default | |
 |---|---|---|
 | `DATA_DIR` | `./data` | SQLite database, guide cache, output files |
-| `ADMIN_PASSWORD` | *(none)* | If set, the web UI and API require HTTP basic auth (user `admin`); programs can use an API key instead. The playlist, guide and stream links use the access token instead. |
+| `ADMIN_PASSWORD` | *(none)* | If set, the web UI and API require HTTP basic auth (user `admin`); programs can use an API key instead. While login is on (see [Users and login](#users-and-login)), it no longer opens the web UI and only works for programs. The playlist, guide and stream links use the access token instead. |
 | `FFPROBE` | `ffprobe` | Path to ffprobe |
 | `FFMPEG` | `ffmpeg` | Path to ffmpeg, used by the Watch tab |
 
@@ -187,8 +265,9 @@ run the whole pipeline: refresh → merge → filter → ffprobe → EPG match �
 Layout: `app/parsers.py` (M3U/Xtream), `app/sources.py` (refresh), `app/normalize.py` + `app/merge.py`
 (channel matching), `app/probe.py` (ffprobe), `app/epg.py` (guides), `app/output.py` (playlist,
 stream ranking), `app/jobs.py` (background queue + schedule), `app/main.py` (API + player endpoints), `app/player.py` (Watch tab: ffmpeg per channel),
-`app/connections.py` (connections per source), `app/api_keys.py` (API keys), `app/schemas.py` (request
+`app/connections.py` (connections per source), `app/api_keys.py` (API keys), `app/users.py` (users, logins, server command), `app/oauth.py` (outside provider), `app/schemas.py` (request
 and answer shapes), `app/openapi.py` (API description, docs pages), `app/static/` (web UI).
 
 A new endpoint needs a `doc(...)` in its decorator and a docstring; `tests/test_api_docs.py` fails without them,
-or when a real answer doesn't match its documented shape.
+or when a real answer doesn't match its documented shape. Decide which role may use it, too: viewers can't until it is
+added to `VIEWER_MAY` in `app/main.py`, and `tests/test_login.py` lists the role of every endpoint.

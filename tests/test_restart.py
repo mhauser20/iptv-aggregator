@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, db, jobs, probe
+from app import config, db, jobs, oauth, probe, users
 from app.main import app
 
 
@@ -120,6 +120,27 @@ def test_everything_survives_restart(server, fresh_data_dir):
     assert not [n for n in names if "XXX" in n]
     assert [f["pattern"] for f in after["filters"]] == ["24/7"]
     assert [x["password"] for x in after["sources"] if x["name"] == "Provider B"] == ["********"]
+
+
+def test_users_links_and_open_logins_survive_restart(fresh_data_dir):
+    with TestClient(app) as client:
+        for name, role in (("anna", "admin"), ("bob", "viewer")):
+            client.post("/api/users", json={"name": name, "password": "password-1", "role": role})
+        client.put("/api/login-settings", json={"session_days": 9, "provider_url": "https://id.example.com"})
+        oauth.link(1, {"issuer": "https://id.example.com", "subject": "x", "name": "Anna P"})
+        assert client.post("/api/login-settings/enable", json={"name": "anna", "password": "password-1"}).status_code == 200
+        client.headers["X-UI-Token"] = re.search(r'name="ui-token" content="([^"]+)"', client.get("/").text)[1]
+        before = [client.get(p).json() for p in ("/api/users", "/api/login-settings", "/api/auth/me")]
+        cookies, headers = dict(client.cookies), dict(client.headers)
+    users.guesses.tries.clear()
+
+    with _restart() as client:
+        assert client.get("/", follow_redirects=False).status_code == 303
+        client.cookies.update(cookies)
+        client.headers.update(headers)  # the page that stayed open
+        assert [client.get(p).json() for p in ("/api/users", "/api/login-settings", "/api/auth/me")] == before
+        assert before[0][0]["linked_name"] == "Anna P" and before[1]["session_days"] == 9 and before[2]["linked"]
+        assert client.post("/api/auth/login", json={"name": "bob", "password": "password-1"}).status_code == 200
 
 
 def test_never_refreshed_source_is_due_even_without_interval():

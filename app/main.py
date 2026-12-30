@@ -4,6 +4,8 @@ import os
 import re
 from contextlib import asynccontextmanager
 import base64
+import hashlib
+import html
 import logging
 import secrets
 from pathlib import Path
@@ -15,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import __version__, ai, ai_chat, api_keys, categories, config, db, epg, jobs, merge, output, player, plex, probe, public_epg, tuner, updates
+from . import __version__, ai, ai_chat, api_keys, categories, config, db, epg, jobs, merge, oauth, output, player, plex, probe, public_epg, tuner, updates, users
 from . import openapi as oa, schemas as S
 from .openapi import doc, file_answer
 from .parsers import DEFAULT_UA
@@ -23,6 +25,19 @@ from .parsers import DEFAULT_UA
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs full addresses: secrets, and 50 KB channel maps
 log = logging.getLogger("app")
+
+
+class _HideSignInCodes(logging.Filter):
+    """The provider's answer arrives in the address; its code doesn't belong in the access log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple("/auth/callback?..." if isinstance(a, str) and a.startswith("/auth/callback?") else a
+                                for a in record.args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_HideSignInCodes())
 
 STATIC = Path(__file__).parent / "static"
 DOCS_PATHS = ("/docs", "/redoc", "/openapi.json")
@@ -57,6 +72,7 @@ StreamId = Annotated[int, PathParam(description="Stream id, from `GET /api/chann
 ChannelId = Annotated[int, PathParam(description="Channel id, from `GET /api/channels`.")]
 EpgSourceId = Annotated[int, PathParam(description="Guide source id.")]
 RuleId = Annotated[int, PathParam(description="Category rule id.")]
+UserId = Annotated[int, PathParam(description="User id, from `GET /api/users`.")]
 KeyId = Annotated[int, PathParam(description="Key id, from `GET /api/keys`.")]
 PlayerId = Annotated[str, PathParam(description="Session id, from `POST /api/player/sessions`.")]
 FilterId = Annotated[int, PathParam(description="Name filter id.")]
@@ -75,7 +91,7 @@ PlayName = Annotated[str, PathParam(description="Channel id with an ending such 
 
 @app.middleware("http")
 async def auth(request: Request, call_next):
-    path = request.url.path
+    path = request.scope["path"]  # what the router matches; request.url also depends on the Host header
     if path.startswith(OUTPUT_PATHS):
         token = db.setting("output_token")
         if token and not secrets.compare_digest(request.query_params.get("token", ""), token):
@@ -83,6 +99,11 @@ async def auth(request: Request, call_next):
         return await call_next(request)
     if path == "/healthz" or path.startswith("/plex/"):  # the tuner checks its own secret
         return await call_next(request)
+    if users.settings()["enabled"]:
+        resp = await _check_login(request, call_next)
+        if not path.startswith("/api/"):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
     if path == "/" or path.startswith("/static/"):
         # always revalidate the UI files, so a new version shows without a hard refresh
         resp = await _check_admin(request, call_next)
@@ -105,12 +126,16 @@ def _sent_key(request: Request) -> str | None:
     return None if key is None else key.strip()
 
 
-async def _check_api(request: Request, call_next):
-    """The web UI only needs the admin password, so no API setting can lock the user out of it.
-    Everything else also has to pass the API switches and, when it sends a key, the key's rules."""
-    path = request.url.path
+def _from_web_ui(request: Request) -> bool:
     page, known = request.headers.get("x-ui-token"), db.setting("_ui_token")
-    if page and known and api_keys.same(page, known):
+    return bool(page and known and api_keys.same(page, known))
+
+
+async def _check_api(request: Request, call_next):
+    """The web UI only needs the admin password (or a user's login, see _check_login), so no API setting can lock
+    the user out of it. Everything else also has to pass the API switches and, when it sends a key, the key's rules."""
+    path = request.scope["path"]
+    if _from_web_ui(request):
         return await _check_admin(request, call_next)
     if not db.setting("api_enabled"):
         return _refuse(403, "The API is switched off in Settings, API access")
@@ -125,8 +150,8 @@ async def _check_api(request: Request, call_next):
     key, problem = api_keys.check(sent)
     if key is None:
         return _refuse(401, problem)
-    if path == oa.KEY_PATH or path.startswith(oa.KEY_PATH + "/"):
-        return _refuse(403, "API keys can't be managed with an API key")
+    if what := oa.no_key(path):
+        return _refuse(403, f"{what} can't be managed with an API key")
     if key["access"] != "full" and request.method not in ("GET", "HEAD"):
         return _refuse(403, "This API key is read only")
     request.state.api_key = key["id"]
@@ -148,7 +173,121 @@ async def _check_admin(request: Request, call_next):
                 ok = False
         if not ok:
             return _refuse(401, "Wrong or missing password", {"WWW-Authenticate": 'Basic realm="iptv-aggregator"'})
+    elif users.settings()["enabled"]:  # programs, while the web UI needs a login
+        return _refuse(401, "An API key is needed: send it in the X-API-Key header")
     return await call_next(request)
+
+
+# -- while login is on
+
+LOGIN_OPEN = {"/login", "/auth/start", "/auth/callback", "/static/style.css", "/static/login.js"}
+DOCS_FILES = ("/static/docs/", "/static/vendor/swagger-ui/", "/static/vendor/redoc/")
+
+# What a role may do. Viewers: only what is listed, so a new operation is closed to them until it is added here.
+# Editors: everything except what is listed. tests/test_login.py has the role of every operation.
+VIEWER_MAY = [(methods.split(), re.compile(path)) for methods, path in (
+    ("GET", r"/api/status"),
+    ("GET", r"/api/channels"),
+    ("GET", r"/api/channels/[^/]+/listings"),
+    ("GET", r"/api/channel-groups"),
+    ("POST", r"/api/player/sessions"),
+    ("GET DELETE", r"/api/player/sessions/[^/]+"),
+    ("GET", r"/api/player/sessions/[^/]+/[^/]+"),
+    ("GET PUT", r"/api/player/view"),
+    ("GET", r"/api/auth/me"),
+    ("PUT", r"/api/auth/password"),
+    ("POST DELETE", r"/api/auth/link"),
+    ("POST", r"/api/auth/logout"),
+)]
+EDITOR_MAY_NOT = ("/api/keys", "/api/users", "/api/login-settings")
+
+
+def _role_allows(role: str, method: str, path: str) -> bool:
+    if role == "admin":
+        return True
+    if role == "editor":
+        return not (any(path == p or path.startswith(p + "/") for p in EDITOR_MAY_NOT)
+                    or path.startswith("/api/update") and method != "GET")
+    return any(method in methods and p.fullmatch(path) for methods, p in VIEWER_MAY)
+
+
+async def _check_login(request: Request, call_next):
+    """The session cookie counts for /api/ only together with the page token, which other websites can't read or
+    send. Without it a request is a program's."""
+    path, method = request.scope["path"], request.method
+    api = path.startswith("/api/")
+    if (method, path) == ("POST", "/api/auth/login"):
+        return await call_next(request)
+    if (api or path in DOCS_PATHS) and not (api and _from_web_ui(request)):
+        if path == "/openapi.json" and _sent_key(request) is None or path in ("/docs", "/redoc"):
+            if not db.setting("api_enabled"):
+                return _refuse(403, "The API is switched off in Settings, API access")
+            user = users.session(_login_cookie(request))
+            if path == "/openapi.json" and not user:
+                return await _check_api(request, call_next)
+        else:
+            return await _check_api(request, call_next)
+    else:
+        user = users.session(_login_cookie(request))
+    if path in LOGIN_OPEN:
+        request.state.user = user
+        return await call_next(request)
+    if not user:
+        if path in ("/", "/docs", "/redoc"):
+            return RedirectResponse("/login", status_code=303)
+        return _refuse(401, "Log in first")
+    if api:
+        allowed = _role_allows(user["role"], method, path)
+    else:
+        allowed = user["role"] != "viewer" or path not in DOCS_PATHS and not path.startswith(DOCS_FILES)
+    if not allowed:
+        return _refuse(403, "Your role is not allowed to do this")
+    request.state.user = user
+    resp = await call_next(request)
+    if users.seen_is_due(user):
+        resp.background = BackgroundTask(users.note_seen, user)
+    return resp
+
+
+def _user(request: Request) -> dict | None:
+    """Who is logged in; None while login is off, and for programs."""
+    return getattr(request.state, "user", None)
+
+
+def _is_viewer(request: Request) -> bool:
+    user = _user(request)
+    return bool(user and user["role"] == "viewer")
+
+
+def _https(request: Request) -> bool:
+    forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return (forwarded or request.url.scheme) == "https"
+
+
+def _cookie_name(request: Request, kind: str) -> str:
+    """Cookies ignore the port, so each install has its own names. And over http a browser refuses to replace a cookie
+    that was set over https, so those have another name."""
+    install = hashlib.sha256(b"cookie:" + api_keys.ui_token().encode()).hexdigest()[:8]
+    return f"iptv_{kind}_{install}{'_s' if _https(request) else ''}"
+
+
+def _login_cookie(request: Request) -> str | None:
+    return request.cookies.get(_cookie_name(request, "login"))
+
+
+def _set_login_cookie(resp: Response, request: Request, token: str) -> None:
+    # as long as browsers allow; the server decides when a login ends
+    resp.set_cookie(_cookie_name(request, "login"), token, max_age=400 * 86400, httponly=True, samesite="lax",
+                    secure=_https(request))
+
+
+def _address(request: Request) -> str:
+    return request.client.host if request.client else ""
+
+
+@app.exception_handler(users.Refused)
+async def _refused(request: Request, exc: users.Refused) -> JSONResponse:
+    return _refuse(exc.status, exc.message, exc.headers)
 
 
 @app.get("/healthz", **doc(oa.STATUS, "Check that the app is up", S.Ok))
@@ -162,12 +301,95 @@ def healthz():
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
+# a login can't be used from inside another website's page
+NO_FRAMES = "frame-ancestors 'self'"
+
+
 @app.get("/", include_in_schema=False)
-def index():
-    page = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{ui_token}}", api_keys.ui_token())
-    if not db.setting("api_enabled"):
+def index(request: Request):
+    user = _user(request)
+    page = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{ui_token}}", api_keys.ui_token()) \
+        .replace("{{role}}", user["role"] if user else "").replace("{{user}}", html.escape(user["name"]) if user else "")
+    if not db.setting("api_enabled") or _is_viewer(request):
         page = page.replace('<a id="api-docs"', '<a id="api-docs" hidden')
-    return HTMLResponse(page)
+    resp = HTMLResponse(page)
+    if user:
+        resp.headers["Content-Security-Policy"] = NO_FRAMES
+        _set_login_cookie(resp, request, _login_cookie(request))  # keeps it from expiring in the browser
+    return resp
+
+
+@app.get("/login", include_in_schema=False)
+def login_page(request: Request):
+    cfg = users.settings()
+    if not cfg["enabled"] or _user(request):
+        return RedirectResponse("/", status_code=303)
+    page = (STATIC / "login.html").read_text(encoding="utf-8")
+    if not oauth.ready(cfg):
+        page = page.replace('<div id="provider"', '<div id="provider" hidden')
+    return HTMLResponse(page.replace("{{provider}}", html.escape(cfg["provider_name"])), headers={
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                                   "img-src data:; base-uri 'none'; form-action 'self'; " + NO_FRAMES})
+
+
+def _seen_address(request: Request) -> str:
+    """The address the browser uses, as far as we can tell: a proxy may not say that it speaks https."""
+    return f"{'https' if _https(request) else 'http'}://{request.headers.get('host', '').lower()}"
+
+
+def _set_sign_in_cookie(resp: Response, request: Request, value: str) -> None:
+    resp.set_cookie(_cookie_name(request, "signin"), value, max_age=oauth.SIGN_IN_TIME, path="/auth", httponly=True,
+                    samesite="lax", secure=_https(request))
+
+
+@app.get("/auth/start", include_in_schema=False)
+def start_sign_in(request: Request, here: str = ""):
+    cfg = users.settings()
+    if not oauth.ready(cfg):
+        return RedirectResponse("/login", status_code=303)
+    if not here and _seen_address(request) != cfg["app_url"]:
+        # the cookie must be set where the provider's answer arrives; only once, should a proxy hide the address
+        return RedirectResponse(f"{cfg['app_url']}/auth/start?here=1", status_code=303)
+    try:
+        url, browser = oauth.begin(cfg)
+    except oauth.SignInError as e:
+        log.warning("sign-in through the provider: %s", e)
+        return RedirectResponse(f"/login?error={e.code}", status_code=303)
+    resp = RedirectResponse(url, status_code=303)
+    _set_sign_in_cookie(resp, request, browser)
+    return resp
+
+
+@app.get("/auth/callback", include_in_schema=False)
+def finish_sign_in(request: Request, state: str = "", code: str = "", error: str = "", iss: str = ""):
+    cfg, me = users.settings(), _user(request)
+    linking, token = me is not None, None
+    try:
+        entry = oauth.take(state, request.cookies.get(_cookie_name(request, "signin")))
+        linking = entry["user_id"] is not None
+        if not oauth.ready(cfg) or oauth.issuer(cfg) != oauth.issuer(entry["cfg"]):
+            raise oauth.SignInError("expired", "the provider was changed meanwhile")
+        if error or not code:
+            raise oauth.SignInError("failed", "cancelled or refused at the provider")
+        if iss and cfg["provider_kind"] == "oidc" and iss.rstrip("/") != oauth.issuer(cfg):
+            raise oauth.SignInError("failed", "answer from another provider")
+        if linking and (not me or me["id"] != entry["user_id"]):
+            raise oauth.SignInError("expired", "another user is logged in now")
+        who = oauth.finish(entry, code)
+        if linking:
+            oauth.link(me["id"], who)
+        else:
+            token = users.open_session(oauth.user_for(cfg, who))
+        result = "/?account=linked" if linking else "/"
+    except (oauth.SignInError, users.Refused) as e:
+        log.warning("sign-in through the provider: %s", e)
+        problem = e.code if isinstance(e, oauth.SignInError) else "refused"
+        result = f"/?account={problem}" if linking and me else f"/login?error={problem}"
+    resp = RedirectResponse(result, status_code=303)
+    resp.delete_cookie(_cookie_name(request, "signin"), path="/auth")
+    if token:
+        _set_login_cookie(resp, request, token)
+    return resp
 
 
 # ---------------------------------------------------------------- status
@@ -179,7 +401,7 @@ def _base_url(request: Request) -> str:
 @app.get("/api/status", **doc(oa.STATUS, "Get status", S.Status))
 def get_status(request: Request):
     """Counts, running and waiting jobs, stream test progress, and the links for your player.
-    Background work is done when `job.pending` is empty."""
+    Background work is done when `job.pending` is empty. Viewers get no links and no log."""
     base = _base_url(request)
     token = db.setting("output_token")
     tq = f"?token={token}" if token else ""
@@ -196,12 +418,14 @@ def get_status(request: Request):
                       (SELECT 1 FROM streams s WHERE s.channel_id=c.id)) AS channels_with_epg,
                   (SELECT COUNT(*) FROM epg_sources) AS epg_sources"""
     )
+    viewer = _is_viewer(request)
     return {
         "version": __version__,
         "counts": counts,
-        "job": {**jobs.state, "pending": jobs.pending()},
+        "job": {**jobs.state, "pending": jobs.pending()} | ({"log": []} if viewer else {}),
         "probe": probe.progress,
-        "urls": {"playlist": f"{base}/playlist.m3u{tq}", "epg": f"{base}/epg.xml.gz{tq}"},
+        "urls": {"playlist": "", "epg": ""} if viewer else
+                {"playlist": f"{base}/playlist.m3u{tq}", "epg": f"{base}/epg.xml.gz{tq}"},
     }
 
 
@@ -465,6 +689,7 @@ def delete_filter(fid: FilterId):
 
 @app.get("/api/channels", **doc(oa.CHANNELS, "Find channels", S.ChannelPage))
 def list_channels(
+    request: Request,
     search: Annotated[str, Query(description="Part of the channel name.")] = "",
     group: Annotated[str, Query(description="Exact playlist group.")] = "",
     enabled: Annotated[str, _choice("`1` for channels in the playlist, `0` for switched-off ones.", "", "1", "0")] = "",
@@ -475,7 +700,10 @@ def list_channels(
     page: Annotated[int, Query(description="Page number, from 1.")] = 1,
     size: Annotated[int, Query(description="Channels per page, at most 1000.", le=1000)] = 100,
 ):
-    """Merged channels that have at least one stream, in pages. All filters are combined."""
+    """Merged channels that have at least one stream, in pages. All filters are combined. Viewers only get
+    switched-on channels."""
+    if _is_viewer(request):
+        enabled = "1"
     where = ["EXISTS (SELECT 1 FROM streams s WHERE s.channel_id=c.id)"]
     params: list[Any] = []
     if search:
@@ -514,11 +742,11 @@ def list_channels(
 
 
 @app.get("/api/channel-groups", **doc(oa.CHANNELS, "List playlist groups", list[S.ChannelGroup]))
-def channel_groups():
-    """Every group with its number of channels."""
+def channel_groups(request: Request):
+    """Every group with its number of channels. For viewers only switched-on channels count."""
     return db.q("""SELECT group_title AS name, COUNT(*) AS count, SUM(enabled) AS enabled
-                   FROM channels c WHERE EXISTS (SELECT 1 FROM streams s WHERE s.channel_id=c.id)
-                   GROUP BY group_title ORDER BY group_title""")
+                   FROM channels c WHERE EXISTS (SELECT 1 FROM streams s WHERE s.channel_id=c.id) AND enabled>=?
+                   GROUP BY group_title ORDER BY group_title""", (int(_is_viewer(request)),))
 
 
 @app.get("/api/channels/{cid}", **doc(oa.CHANNELS, "Get a channel", S.ChannelDetail, (404,)))
@@ -616,10 +844,10 @@ def _iso_programmes(progs: list[dict]) -> list[dict]:
 
 
 @app.get("/api/channels/{cid}/listings", **doc(oa.GUIDE, "Compare a channel's guides", S.ChannelListings, (404,)))
-def channel_listings(cid: ChannelId, hours_past: HoursPast = 2, hours_future: HoursFuture = 24):
+def channel_listings(request: Request, cid: ChannelId, hours_past: HoursPast = 2, hours_future: HoursFuture = 24):
     """What each of the channel's guides lists for the window, and the merged result
     that goes into epg.xml, so guides can be compared side by side."""
-    if not db.one("SELECT id FROM channels WHERE id=?", (cid,)):
+    if not db.one("SELECT id FROM channels WHERE id=? AND enabled>=?", (cid, int(_is_viewer(request)))):
         raise HTTPException(404)
     lo, hi = _listing_window(hours_past, hours_future)
     guides = [g for g in _channel_guides(cid) if g["source_enabled"]]
@@ -908,11 +1136,13 @@ def put_settings(body: S.SettingsUpdate, request: Request):
     """Only the fields you send change; the result is returned. Send `output_token` as `generate` for a new
     token (update the link in your player afterwards). `ai_api_key` and `plex_token` are write-only: blank
     keeps the saved one and `clear` removes it. The playlist is rebuilt in the background unless only AI, API or
-    web player options changed. A request made with an API key can't change `api_enabled` or `api_key_required`."""
+    web player options changed. API keys and editors can't change `api_enabled` or `api_key_required`."""
     data = body.sent()
     for k in ("api_enabled", "api_key_required"):
         if k in data and getattr(request.state, "api_key", None):
             raise HTTPException(403, f"{k} can't be changed with an API key")
+        if k in data and (_user(request) or {"role": "admin"})["role"] != "admin":
+            raise HTTPException(403, f"Only an admin can change {k}")
         if data.get(k, True) is None:  # blank must not read as "off"
             data.pop(k)
     if data.get("output_mode") not in (None, "redirect", "proxy", "direct"):
@@ -952,12 +1182,14 @@ NO_SESSION = "This player session has ended"
 
 
 @app.post("/api/player/sessions", **doc(oa.PLAYER, "Start watching a channel", S.PlayerSession, (400, 404)))
-def start_player(body: S.PlayerStart):
+def start_player(body: S.PlayerStart, request: Request):
     """Opens the channel for a browser and answers before the video is there: ask for the session until `state` is
     `playing`, then play `playlist` with any HLS player. Sessions of the same channel share one provider
     connection. A session ends after 90 seconds without a request, so keep reading it or its video."""
     if body.sent().get("channel_id") is None:
         raise HTTPException(400, "channel_id is required")
+    if _is_viewer(request) and not db.one("SELECT id FROM channels WHERE id=? AND enabled=1", (body.channel_id,)):
+        _no_channel()
     return player.start(body.channel_id, body.stream_id) or _no_channel()
 
 
@@ -1003,16 +1235,16 @@ def get_player_file(pid: PlayerId, name: Annotated[str, PathParam(
 
 
 @app.get("/api/player/view", **doc(oa.PLAYER, "Get the Watch tab's layout", S.PlayerView))
-def get_player_view():
-    """The layout and channels last used on the Watch tab."""
-    return player.view()
+def get_player_view(request: Request):
+    """The layout and channels last used on the Watch tab. While login is on, each user has their own."""
+    return player.view((_user(request) or {}).get("id"), _is_viewer(request))
 
 
 @app.put("/api/player/view", **doc(oa.PLAYER, "Remember the Watch tab's layout", S.PlayerView, (400,)))
-def put_player_view(body: S.PlayerViewIn):
+def put_player_view(body: S.PlayerViewIn, request: Request):
     """Only stores it: nothing starts or stops playing."""
-    player.save_view(body.layout, body.channels, body.sound, body.volume)
-    return player.view()
+    player.save_view(body.layout, body.channels, body.sound, body.volume, (_user(request) or {}).get("id"))
+    return get_player_view(request)
 
 
 # ---------------------------------------------------------------- API keys
@@ -1044,6 +1276,165 @@ def delete_api_key(kid: KeyId):
 
 def _missing_key(kid: int):
     raise HTTPException(404, f"API key {kid} not found")
+
+
+# ---------------------------------------------------------------- users and login
+
+def _me(request: Request) -> dict:
+    if not users.settings()["enabled"]:
+        raise HTTPException(409, "Login is off")
+    return _user(request) or _only_web_ui()
+
+
+def _only_web_ui():
+    raise HTTPException(403, "This only works in the web UI, for the user who is logged in")
+
+
+@app.post("/api/auth/login", **doc(oa.LOGIN, "Log in", S.Ok, (409, 429)))
+def log_in(body: S.LoginIn, request: Request, response: Response):
+    """For the login page: a login is a cookie that only the web UI can use. Programs need an API key."""
+    if "json" not in request.headers.get("content-type", ""):  # what another website's form can't send
+        raise HTTPException(400, "body: Must be a JSON object, sent with Content-Type: application/json")
+    if not users.settings()["enabled"]:
+        raise HTTPException(409, "Login is off")
+    token = users.log_in(body.name, body.password, _address(request))
+    users.close_session(_login_cookie(request))  # its cookie is replaced
+    _set_login_cookie(response, request, token)
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout", **doc(oa.LOGIN, "Log out", S.Ok, (409,)))
+def log_out(request: Request, response: Response):
+    """Ends this browser's login. A copy of its cookie stops working too."""
+    _me(request)
+    users.close_session(_login_cookie(request))
+    response.delete_cookie(_cookie_name(request, "login"))
+    return {"ok": True}
+
+
+@app.get("/api/auth/me", **doc(oa.LOGIN, "Get your own user", S.Me, (409,)))
+def get_me(request: Request):
+    """Who is logged in, and whether an outside account is linked."""
+    me, cfg = _me(request), users.settings()
+    u = users.get(me["id"], oauth.issuer(cfg))
+    return {**{k: u[k] for k in ("name", "role", "has_password", "linked", "linked_name")},
+            "provider": cfg["provider_name"] if oauth.ready(cfg) else None}
+
+
+@app.put("/api/auth/password", **doc(oa.LOGIN, "Change your own password", S.Ok, (400, 409, 429)))
+def change_my_password(body: S.PasswordChange, request: Request):
+    """Ends your logins on other devices."""
+    users.change_own_password(_me(request), body.current_password, body.new_password, _address(request))
+    return {"ok": True}
+
+
+@app.post("/api/auth/link", **doc(oa.LOGIN, "Start linking your outside account", S.LinkStart, (409,),
+                                 responses={502: oa.error(502, "The provider could not be reached")}))
+def link_account(request: Request, response: Response):
+    """Open the answer's `url` in the same browser. After signing in there, the provider's button on the login page
+    logs you in."""
+    me, cfg = _me(request), users.settings()
+    if not oauth.ready(cfg):
+        raise HTTPException(409, "No outside provider is switched on")
+    if users.get(me["id"], oauth.issuer(cfg))["linked"]:
+        raise HTTPException(409, "Remove the present link first")
+    if (request.headers.get("origin") or _seen_address(request)).lower() != cfg["app_url"]:
+        raise HTTPException(409, f"Open the web UI at {cfg['app_url']} to link your account: "
+                                 "the provider sends you back there")
+    try:
+        url, browser = oauth.begin(cfg, me["id"])
+    except oauth.SignInError as e:
+        log.warning("linking an account: %s", e)
+        raise HTTPException(502, "The provider could not be reached. Try again later.")
+    _set_sign_in_cookie(response, request, browser)
+    return {"url": url}
+
+
+@app.delete("/api/auth/link", **doc(oa.LOGIN, "Remove your own link", S.Ok, (409,)))
+def unlink_my_account(request: Request):
+    """You then log in with your password again, so you need to have one."""
+    me = _me(request)
+    if not me["has_password"]:
+        raise HTTPException(409, "Set a password first: without the link you could not log in any more")
+    oauth.unlink(me["id"])
+    return {"ok": True}
+
+
+@app.get("/api/users", **doc(oa.LOGIN, "List users", list[S.User]))
+def list_users():
+    """Everyone who can log in to the web UI, by name."""
+    return users.list_users(oauth.issuer(users.settings()))
+
+
+@app.post("/api/users", **doc(oa.LOGIN, "Add a user", S.Created, (400, 409, 429)))
+def create_user(body: S.UserCreate):
+    """Users can be prepared while login is off."""
+    return {"id": users.create(body.name, body.password, body.role)}
+
+
+@app.put("/api/users/{uid}", **doc(oa.LOGIN, "Change a user", S.User, (400, 404, 409, 429)))
+def update_user(uid: UserId, body: S.UserUpdate):
+    """Only the fields you send change. While login is on, the last admin who can log in with a password can't be
+    switched off or get another role."""
+    users.update(uid, body.sent())
+    return users.get(uid, oauth.issuer(users.settings()))
+
+
+@app.delete("/api/users/{uid}", **doc(oa.LOGIN, "Delete a user", S.Ok, (404, 409)))
+def delete_user(uid: UserId):
+    """With their logins, link and Watch tab layout. This can't be undone."""
+    users.delete(uid)
+    return {"ok": True}
+
+
+@app.delete("/api/users/{uid}/link", **doc(oa.LOGIN, "Remove a user's link", S.Ok, (404,)))
+def unlink_user(uid: UserId):
+    """A user without a password can't log in afterwards, until you set one."""
+    users.get(uid)
+    oauth.unlink(uid)
+    return {"ok": True}
+
+
+@app.get("/api/login-settings", **doc(oa.LOGIN, "Get the login settings", S.LoginSettings))
+def get_login_settings():
+    """Whether login is on, how long one lasts, and the outside provider. The client secret is never returned."""
+    cfg = users.settings()
+    current = oauth.issuer(cfg)
+    links = db.one("SELECT COUNT(*) AS n FROM identities WHERE issuer=?", (current,))["n"]
+    return {**cfg, "client_secret": "", "client_secret_set": bool(cfg["client_secret"]),
+            "admin_ready": users.working_admins() > 0, "links": links, "issuer": current}
+
+
+@app.put("/api/login-settings", **doc(oa.LOGIN, "Change the login settings", S.LoginSettings, (400,)))
+def put_login_settings(body: S.LoginSettingsUpdate):
+    """Only the fields you send change; the result is returned. The callback address to enter at the provider is
+    `app_url` followed by `/auth/callback`."""
+    data = body.sent()
+    if data.pop("enabled", None) not in (None, False):
+        raise HTTPException(400, "To switch login on, use POST /api/login-settings/enable")
+    cfg = oauth.clean(data, users.settings())
+    cfg.pop("enabled")  # only touched when asked: the server command may just have switched login off
+    users.save_settings(cfg | ({"enabled": False} if body.enabled is False else {}))
+    return get_login_settings()
+
+
+@app.post("/api/login-settings/enable", **doc(oa.LOGIN, "Switch login on", S.Ok, (400, 409, 429)))
+def switch_login_on(body: S.LoginIn, request: Request, response: Response):
+    """Needs the name and password of an admin, as proof that somebody can log in. This browser is logged in as that
+    admin; all others see the login page. Programs then need an API key or `ADMIN_PASSWORD`."""
+    if users.settings()["enabled"]:
+        raise HTTPException(409, "Login is already on")
+    _set_login_cookie(response, request, users.switch_login_on(body.name, body.password, _address(request)))
+    return {"ok": True}
+
+
+@app.post("/api/login-settings/test", **doc(oa.LOGIN, "Test the outside provider", S.ProviderTest, (400,)))
+def test_provider(body: S.LoginSettingsUpdate | None = None):
+    """Tries the addresses you send, or else the saved ones, without saving them. It can't check the client ID and
+    secret: only a real sign-in does that."""
+    data = {k: v for k, v in (body.sent() if body else {}).items() if k not in ("enabled", "provider_enabled")}
+    error = oauth.test(oauth.clean(data, {**users.settings(), "provider_enabled": False}))
+    return {"ok": error is None, "error": error}
 
 
 # ---------------------------------------------------------------- AI assistant
@@ -1139,31 +1530,31 @@ def ai_chat_undo():
 # ---------------------------------------------------------------- updates
 
 @app.get("/api/update", **doc(oa.UPDATES, "Get version and update state", S.UpdateInfo))
-def update_info():
+def update_info(request: Request):
     """The running version, the last check and update progress. Asks GitHub when the last check is over an
-    hour old, unless update checks are off."""
+    hour old, unless update checks are off or an editor asks."""
     check = updates.cached_check()
-    if check is None and db.setting("update_check"):
+    if check is None and db.setting("update_check") and (_user(request) or {"role": "admin"})["role"] == "admin":
         check = updates.check()
     return {"local": updates.local(), "check": check, "progress": updates.progress()}
 
 
 @app.post("/api/update/check", **doc(oa.UPDATES, "Check for updates now", S.UpdateInfo))
-def update_check():
+def update_check(request: Request):
     """Asks GitHub again, even if the last check is recent."""
     updates.check(force=True)
-    return update_info()
+    return update_info(request)
 
 
 @app.post("/api/update", **doc(oa.UPDATES, "Install the update", S.UpdateInfo, (409,)))
-def update_start():
+def update_start(request: Request):
     """Updates the app to the newest version and restarts it, in the background. Answers 409 when this install
     can't update itself or an update is already running. Follow it with `GET /api/update`."""
     try:
         updates.request()
     except ValueError as e:
         raise HTTPException(409, str(e))
-    return update_info()
+    return update_info(request)
 
 
 # ---------------------------------------------------------------- Plex

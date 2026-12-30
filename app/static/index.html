@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="ui-token" content="{{ui_token}}">
+<meta name="user-role" content="{{role}}">
+<meta name="user-name" content="{{user}}">
+<link rel="icon" href="data:,">
 <title>IPTV Aggregator</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -13,22 +16,32 @@
   <nav id="tabs">
     <a data-tab="dashboard" class="active">Dashboard</a>
     <a data-tab="watch">Watch</a>
-    <a data-tab="sources">Sources</a>
-    <a data-tab="groups">Categories</a>
-    <a data-tab="channels">Channels</a>
-    <a data-tab="epg">Guide (EPG)</a>
-    <a data-tab="settings">Settings</a>
+    <a data-tab="sources" data-role="editor">Sources</a>
+    <a data-tab="groups" data-role="editor">Categories</a>
+    <a data-tab="channels" data-role="editor">Channels</a>
+    <a data-tab="epg" data-role="editor">Guide (EPG)</a>
+    <a data-tab="settings" data-role="editor">Settings</a>
   </nav>
   <div id="jobstatus"></div>
-  <a id="api-docs" href="/docs" target="_blank" rel="noopener">API docs</a>
-  <a id="update-badge" hidden title="Open Settings to install it">Update available</a>
+  <a id="api-docs" data-role="editor" href="/docs" target="_blank" rel="noopener">API docs</a>
+  <a id="update-badge" data-role="admin" hidden title="Open Settings to install it">Update available</a>
+  <details id="account" hidden>
+    <summary id="account-name"></summary>
+    <div class="menu">
+      <div id="account-role" class="muted"></div>
+      <button id="account-password">Change password</button>
+      <button id="account-link" hidden></button>
+      <button id="account-logout">Log out</button>
+    </div>
+  </details>
 </header>
+<p id="notice" role="status" hidden><span></span> <button class="small">OK</button></p>
 
 <main>
 <!-- Dashboard -->
 <section id="tab-dashboard" class="tab active">
   <div class="cards" id="stats"></div>
-  <div class="panel">
+  <div class="panel" data-role="editor">
     <h2>Add to IPTV Deck</h2>
     <p>In IPTV Deck: Settings → Playlists → Add playlist → <b>M3U playlist URL</b>, and paste the playlist link.
        The guide link is in the playlist header, so IPTV Deck picks it up as "Playlist guide" by itself.
@@ -36,14 +49,14 @@
     <div class="copyrow"><label>Playlist</label><input readonly id="url-playlist"><button data-copy="url-playlist">Copy</button></div>
     <div class="copyrow"><label>Guide</label><input readonly id="url-epg"><button data-copy="url-epg">Copy</button></div>
   </div>
-  <div class="panel">
+  <div class="panel" data-role="editor">
     <h2>Actions</h2>
     <button id="btn-refresh-all">Refresh all sources and guides</button>
     <button id="btn-test-enabled">Test streams of enabled channels</button>
     <button id="btn-test-untested">Test untested streams</button>
     <button id="btn-rebuild">Rebuild channels and guide</button>
   </div>
-  <div class="panel"><h2>Activity</h2><pre id="joblog"></pre></div>
+  <div class="panel" data-role="editor"><h2>Activity</h2><pre id="joblog"></pre></div>
 </section>
 
 <!-- Watch -->
@@ -67,13 +80,13 @@
         <button id="w-full" title="Full screen (F)">Full screen</button>
       </div>
       <div id="tiles"></div>
-      <p class="hint">Click a tile to give it the sound, then pick a channel to change it. You can also drag a channel onto a tile, or drag tiles to swap them. Double-click a tile for full screen. Keys: 1 to 9 choose the tile, M mutes, F is full screen. Each channel uses one of its provider's connections (<b>Max connections</b> on the Sources tab).</p>
+      <p class="hint">Click a tile to give it the sound, then pick a channel to change it. You can also drag a channel onto a tile, or drag tiles to swap them. Double-click a tile for full screen. Keys: 1 to 9 choose the tile, M mutes, F is full screen. <span data-role="editor">Each channel uses one of its provider's connections (<b>Max connections</b> on the Sources tab).</span></p>
     </div>
   </div>
 </section>
 
 <!-- Sources -->
-<section id="tab-sources" class="tab">
+<section id="tab-sources" class="tab" data-role="editor">
   <div class="panel">
     <h2>Playlist sources</h2>
     <table class="grid" id="sources-table"></table>
@@ -116,7 +129,7 @@
 </section>
 
 <!-- Categories -->
-<section id="tab-groups" class="tab">
+<section id="tab-groups" class="tab" data-role="editor">
   <div class="panel">
     <h2>Categories</h2>
     <p class="hint">Unchecked categories are dropped before channels are merged. Changes apply in a few seconds.</p>
@@ -160,7 +173,7 @@
 </section>
 
 <!-- Channels -->
-<section id="tab-channels" class="tab">
+<section id="tab-channels" class="tab" data-role="editor">
   <div class="panel">
     <div class="toolbar">
       <input id="ch-search" placeholder="Search channels">
@@ -215,7 +228,7 @@
 </section>
 
 <!-- EPG -->
-<section id="tab-epg" class="tab">
+<section id="tab-epg" class="tab" data-role="editor">
   <div class="panel">
     <h2>Guide sources</h2>
     <p class="hint">Provider guides are added automatically. Add more XMLTV links (.xml or .xml.gz) to fill gaps. Drag the ⠿ handle to order them: guides higher in the list win when several have the same channel, and lower ones fill gaps.</p>
@@ -250,7 +263,7 @@
 </section>
 
 <!-- Settings -->
-<section id="tab-settings" class="tab">
+<section id="tab-settings" class="tab" data-role="editor">
   <div class="panel">
     <h2>Settings</h2>
     <p id="settings-version" class="hint"></p>
@@ -291,10 +304,73 @@
       <p><b>Direct</b>: the playlist holds the provider links themselves; the player works even if this server is down, but no failover.</p>
     </div>
   </div>
-  <div class="panel" id="api-access">
+  <div class="panel" id="login-panel" data-role="admin">
+    <h2>Users and login</h2>
+    <p class="hint">Lets people log in with their own name and password, and limits what each of them can do. Your player's playlist, guide and streams, and Plex, are not affected.</p>
+    <p class="hint warn" id="login-http" hidden>This page was opened over <code>http://</code>, so passwords travel unencrypted on your network. To protect them, put the app behind an HTTPS proxy.</p>
+    <div class="form">
+      <label class="check span2"><input type="checkbox" id="login-on"> Require a login for this web UI</label>
+    </div>
+    <p class="hint warn" id="login-no-admin" hidden>To switch login on, first add a user with the role Admin below.</p>
+    <form id="login-enable" class="form" hidden>
+      <p class="hint span2">Enter the name and password of an admin, to be sure that you can log in afterwards.</p>
+      <label>User name <input name="name" autocomplete="username" autocapitalize="none" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <div class="span2"><button type="submit">Switch login on</button> <button type="button" id="login-enable-cancel">Cancel</button></div>
+    </form>
+    <p class="hint" id="login-basic" hidden><code>ADMIN_PASSWORD</code> is set on the server. While login is on it no longer opens this web UI, but programs can still use the API with it. To stop that, tick <b>Require an API key</b> under API access.</p>
+    <form id="login-days" class="toolbar" style="margin-top:10px">
+      <label>A login ends after <input name="session_days" type="number" min="1" max="365" required style="width:70px"> days without use</label>
+      <button type="submit" class="small">Save</button>
+    </form>
+
+    <h3>Users</h3>
+    <div class="scroll"><table class="grid" id="users-table"></table></div>
+    <form id="user-form" class="toolbar" style="margin-top:10px">
+      <input name="name" placeholder="User name" aria-label="User name" maxlength="64" autocomplete="off" autocapitalize="none" required>
+      <input name="password" type="password" placeholder="Password, at least 8 characters" aria-label="Password" minlength="8" maxlength="200" autocomplete="new-password" required style="min-width:240px">
+      <select name="role" aria-label="Role"><option value="viewer">Viewer</option><option value="editor">Editor</option><option value="admin">Admin</option></select>
+      <button type="submit">Add user</button>
+    </form>
+    <p class="hint"><b>Viewer</b>: only the Dashboard and the Watch tab, without links. <b>Editor</b>: everything except users, login, API access and updates; for people you trust with your provider logins. <b>Admin</b>: everything.</p>
+
+    <h3>Log in with another account</h3>
+    <p class="hint">Lets users link an account from PocketID, GitHub or another provider in the menu under their name, and then log in with it. Passwords keep working.</p>
+    <form id="provider-form" class="form">
+      <label class="check span2"><input type="checkbox" name="provider_enabled"> Show the provider's button on the login page</label>
+      <label>Kind
+        <select name="provider_kind"><option value="oidc">OpenID Connect (PocketID, Authentik, Keycloak, Google…)</option><option value="oauth">Plain OAuth 2.0 (GitHub…)</option></select>
+      </label>
+      <label>Name on the button <input name="provider_name" maxlength="60" placeholder="PocketID"></label>
+      <label class="span2">This app's address, as you open it <input name="app_url" placeholder="http://192.168.1.50:8080"></label>
+      <div class="span2">
+        <div class="copyrow"><label for="provider-callback">Callback</label><input readonly id="provider-callback"><button type="button" data-copy="provider-callback">Copy</button></div>
+        <span class="hint">Enter this callback address at the provider.</span>
+      </div>
+      <label class="span2" data-kind="oidc">Provider's address <input name="provider_url" placeholder="https://id.example.com"></label>
+      <label class="span2" data-kind="oauth">Authorize address <input name="authorize_url" placeholder="https://github.com/login/oauth/authorize"></label>
+      <label class="span2" data-kind="oauth">Token address <input name="token_url" placeholder="https://github.com/login/oauth/access_token"></label>
+      <label class="span2" data-kind="oauth">User info address <input name="userinfo_url" placeholder="https://api.github.com/user"></label>
+      <label data-kind="oauth">Field with the permanent user id <input name="id_field" placeholder="id"></label>
+      <label data-kind="oauth">Field with the user name <input name="name_field" placeholder="login"></label>
+      <label class="span2" data-kind="oauth">Scope (may be blank) <input name="scope" placeholder="read:user"></label>
+      <label>Client ID <input name="client_id" autocomplete="off"></label>
+      <label>Client secret <input name="client_secret" type="password" autocomplete="new-password"></label>
+      <label class="check"><input type="checkbox" name="auto_create"> Create a user for accounts that aren't linked</label>
+      <label>Role of those users <select name="auto_role"><option value="viewer">Viewer</option><option value="editor">Editor</option></select></label>
+      <div class="span2">
+        <button type="submit">Save</button>
+        <button type="button" id="provider-test">Test</button>
+        <button type="button" id="provider-clear" class="danger" hidden>Remove secret</button>
+        <span id="provider-result" class="muted" role="status"></span>
+      </div>
+    </form>
+  </div>
+  <div class="panel" id="api-access" data-role="admin">
     <h2>API access</h2>
     <p class="hint">For scripts and other programs, such as Home Assistant. Nothing here affects this web UI or your player's playlist, guide and streams.</p>
-    <p class="hint warn" id="api-open" hidden>No admin password is set, so anyone who can reach this server can open this web UI and do everything in it, whatever you choose here. To set one, add <code>ADMIN_PASSWORD</code> to <code>/etc/iptv-aggregator.env</code> (or your Docker settings) and restart the app.</p>
+    <p class="hint warn" id="api-open" hidden>Login is off and no admin password is set, so anyone who can reach this server can open this web UI and do everything in it, whatever you choose here. To change that, switch login on under <a class="link" id="api-goto-login">Users and login</a>.</p>
+    <p class="hint" id="api-login">While login is on, programs need an API key, or <code>ADMIN_PASSWORD</code> if it is set and no key is required. A user's name and password don't work for programs.</p>
     <div class="form">
       <label class="check"><input type="checkbox" id="api-enabled"> Allow programs to use the API</label>
       <label class="check"><input type="checkbox" id="api-required"> Require an API key (the admin password alone is no longer enough for programs)</label>
@@ -376,7 +452,7 @@
     </form>
     <div class="hint" id="ai-hint"></div>
   </div>
-  <div class="panel" id="updates">
+  <div class="panel" id="updates" data-role="admin">
     <h2>Updates</h2>
     <p id="upd-version"></p>
     <p id="upd-branch" class="hint warn" hidden></p>
@@ -391,6 +467,21 @@
   </div>
 </section>
 </main>
+
+<!-- new password: one's own, or an admin sets it -->
+<dialog id="pw-dialog">
+  <form method="dialog" class="dlg-close"><button aria-label="Close">✕</button></form>
+  <h2 id="pw-title"></h2>
+  <form id="pw-form">
+    <input name="username" autocomplete="username" hidden>
+    <label id="pw-current">Current password <input name="current" type="password" autocomplete="current-password"></label>
+    <label>New password, at least 8 characters <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="200" required></label>
+    <label>The same again <input name="again" type="password" autocomplete="new-password" required></label>
+    <p id="pw-hint" class="hint"></p>
+    <p id="pw-error" class="err" role="alert" hidden></p>
+    <button type="submit">Save</button>
+  </form>
+</dialog>
 
 <!-- channel detail -->
 <dialog id="ch-dialog">

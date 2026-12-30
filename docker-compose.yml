@@ -9,4 +9,4 @@ services:
       - ./data:/data
     environment:
       - TZ=America/New_York
-      # - ADMIN_PASSWORD=change-me   # protects the web UI (user: admin)
+      # - ADMIN_PASSWORD=change-me   # protects the web UI and API (user: admin); users with roles: Settings, Users and login

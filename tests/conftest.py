@@ -110,3 +110,10 @@ def server():
     t.start()
     yield f"http://127.0.0.1:{srv.server_port}"
     srv.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def own_connections(monkeypatch):
+    """The server's worker threads outlive a test, and would keep its database open for the next one."""
+    from app import db
+    monkeypatch.setattr(db, "_local", threading.local())

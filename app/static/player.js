@@ -5,13 +5,6 @@
 const W = { tiles: [], n: 1, sel: 0, sound: 0, volume: 1, muted: false, ready: null, page: 1 };
 const inWatch = () => $("#tab-watch").classList.contains("active");
 
-// like api(), but the caller shows the error
-async function quietApi(path, method = "GET", body) {
-  const r = await uiFetch(path, body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { method });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(d.detail || r.statusText), { status: r.status });
-  return d;
-}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let hlsLoading;
@@ -189,6 +182,7 @@ class Tile {
   }
 
   async listStreams(turn) {
+    if (!may("editor")) return;  // viewers always get the best stream
     const c = await quietApi(`/api/channels/${this.channel.id}`).catch(() => null);
     if (!c || turn !== this.turn) return;
     const sel = $("select", this.el);
